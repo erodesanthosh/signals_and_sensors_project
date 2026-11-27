@@ -76,4 +76,4 @@ Finally, the entire layout adapts cleanly to mobile screen widths for Android an
 > **[SCREEN ACTION]:** Return to desktop full view showing the clean SP22 dashboard.
 
 **SPEAK:**
-"So far, all core AM and FM modulation-demodulation engines, FFT analysis, zero-phase Butterworth filtering, SNR metrics, and interactive charts are complete and verified. For the remaining timeline before final submission on December 25th, I will finalize mobile touch refinements, add optional FM pre-emphasis and de-emphasis filtering, and complete comprehensive unit tests and the final report. Thank you!"
+"So far, all core AM and FM modulation-demodulation engines, FFT spectrum analysis, zero-phase Butterworth filtering, SNR metrics, and interactive charts are complete and verified. For the remaining timeline before the final submission on December 25th, I will add real WAV/audio file modulation, FM pre-emphasis/de-emphasis with a PLL demodulator benchmark, installable Android and iOS PWA support, and automated DSP unit tests. Thank you!"
