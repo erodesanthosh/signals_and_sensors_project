@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useEffect, useRef, useState } from "react";
+import { ChevronLeft, ChevronRight } from "lucide-react";
 import type { DSPParams, DSPResult } from "@/lib/dsp/types";
 
 interface TimeDomainChartProps {
@@ -26,24 +27,32 @@ const MAX_PLOT_CANVAS_PX = 4096;
 export function TimeDomainChart({ result, params }: TimeDomainChartProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const trackRef = useRef<HTMLDivElement | null>(null);
   const yAxisCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const plotCanvasRef = useRef<HTMLCanvasElement | null>(null);
-  const dragStateRef = useRef<{
+
+  const dragThumbRef = useRef<{
     active: boolean;
-    startX: number;
-    startScrollLeft: number;
-  }>({ active: false, startX: 0, startScrollLeft: 0 });
+    startClientX: number;
+    startFrac: number;
+  }>({ active: false, startClientX: 0, startFrac: 0 });
+
+  const holdTimerRef = useRef<{
+    timeout: ReturnType<typeof setTimeout> | null;
+    interval: ReturnType<typeof setInterval> | null;
+  }>({ timeout: null, interval: null });
+  const stepScrollRef = useRef<(direction: -1 | 1) => void>(() => {});
 
   const maxDurationMs = (result.sampleCount / params.fs) * 1000;
   const [windowMs, setWindowMs] = useState<number>(8);
   const [windowStartMs, setWindowStartMs] = useState<number>(2);
+  const [scrollFrac, setScrollFrac] = useState<number>(0);
   const [showMessage, setShowMessage] = useState(true);
   const [showDemod, setShowDemod] = useState(true);
   const [showNoisyRf, setShowNoisyRf] = useState(true);
   const [showEnvelope, setShowEnvelope] = useState(true);
   const [showError, setShowError] = useState(false);
   const [hoverPlotX, setHoverPlotX] = useState<number | null>(null);
-  const [isDragging, setIsDragging] = useState(false);
   const [size, setSize] = useState({ width: 760, height: 420 });
 
   const clampedWindowMs = Math.min(windowMs, maxDurationMs);
@@ -67,6 +76,15 @@ export function TimeDomainChart({ result, params }: TimeDomainChartProps) {
     const observer = new ResizeObserver(updateSize);
     observer.observe(el);
     return () => observer.disconnect();
+  }, []);
+
+  // Clean up hold-button timers on unmount
+  useEffect(() => {
+    const timers = holdTimerRef.current;
+    return () => {
+      if (timers.timeout) clearTimeout(timers.timeout);
+      if (timers.interval) clearInterval(timers.interval);
+    };
   }, []);
 
   // Compute sample slice for the selected time window & pan offset
@@ -93,7 +111,85 @@ export function TimeDomainChart({ result, params }: TimeDomainChartProps) {
     MAX_PLOT_CANVAS_PX,
     Math.max(basePlotW, Math.round(basePlotW * zoomScale))
   );
-  const isHorizontallyScrollable = plotW > basePlotW + 4;
+  const isCanvasExpanded = plotW > basePlotW + 4;
+  const maxScrollPx = Math.max(0, plotW + PAD_RIGHT - (size.width - Y_AXIS_WIDTH));
+
+  // Keep scrollFrac synced with DOM scrollLeft when canvas is expanded
+  const handleContainerScroll = () => {
+    if (!isCanvasExpanded || !scrollRef.current || maxScrollPx <= 0) return;
+    const f = Math.max(0, Math.min(1, scrollRef.current.scrollLeft / maxScrollPx));
+    setScrollFrac(f);
+  };
+
+  // Unified scroller state:
+  // - If Time Window > 10ms (canvas expanded), scroller pans the expanded canvas (thumb = basePlotW / plotW).
+  // - If Time Window <= 10ms (fit to width), scroller pans windowStartMs across the full buffer (thumb = clampedWindowMs / maxDurationMs).
+  const thumbRatio = isCanvasExpanded
+    ? Math.max(0.06, Math.min(1, (size.width - Y_AXIS_WIDTH) / (plotW + PAD_RIGHT)))
+    : maxStartMs > 0.05
+    ? Math.max(0.06, Math.min(1, clampedWindowMs / maxDurationMs))
+    : 1;
+
+  const activeFrac = isCanvasExpanded
+    ? Math.max(0, Math.min(1, scrollFrac))
+    : maxStartMs > 0.05
+    ? Math.max(0, Math.min(1, clampedStartMs / maxStartMs))
+    : 0;
+
+  const canScroll = isCanvasExpanded || maxStartMs > 0.05;
+
+  const applyScrollFraction = (nextFrac: number) => {
+    const clamped = Math.max(0, Math.min(1, nextFrac));
+    if (isCanvasExpanded && scrollRef.current) {
+      scrollRef.current.scrollLeft = clamped * maxScrollPx;
+      setScrollFrac(clamped);
+    } else if (maxStartMs > 0.05) {
+      setWindowStartMs(Number((clamped * maxStartMs).toFixed(2)));
+    }
+  };
+
+  const stepScroll = (direction: -1 | 1) => {
+    // Step ~20% of visible thumb width per click for precise positioning
+    const step = Math.max(0.02, thumbRatio * 0.2);
+    if (isCanvasExpanded && scrollRef.current && maxScrollPx > 0) {
+      const current = scrollRef.current.scrollLeft / maxScrollPx;
+      applyScrollFraction(current + direction * step);
+    } else if (maxStartMs > 0.05) {
+      setWindowStartMs((prev) => {
+        const clampedPrev = Math.min(prev, maxStartMs);
+        const nextFrac = Math.max(
+          0,
+          Math.min(1, clampedPrev / maxStartMs + direction * step)
+        );
+        return Number((nextFrac * maxStartMs).toFixed(2));
+      });
+    }
+  };
+
+  useEffect(() => {
+    stepScrollRef.current = stepScroll;
+  });
+
+  const stopHoldScroll = () => {
+    if (holdTimerRef.current.timeout) {
+      clearTimeout(holdTimerRef.current.timeout);
+      holdTimerRef.current.timeout = null;
+    }
+    if (holdTimerRef.current.interval) {
+      clearInterval(holdTimerRef.current.interval);
+      holdTimerRef.current.interval = null;
+    }
+  };
+
+  const startHoldScroll = (direction: -1 | 1) => {
+    stopHoldScroll();
+    stepScrollRef.current(direction);
+    holdTimerRef.current.timeout = setTimeout(() => {
+      holdTimerRef.current.interval = setInterval(() => {
+        stepScrollRef.current(direction);
+      }, 45);
+    }, 220);
+  };
 
   // Compute hover readout at cursor x inside plot canvas
   let hoverReadout: HoverReadout | null = null;
@@ -182,7 +278,6 @@ export function TimeDomainChart({ result, params }: TimeDomainChartProps) {
         const val = yMax - (g / 4) * (2 * yMax);
         yCtx.fillText(`${val.toFixed(1)}V`, Y_AXIS_WIDTH - 8, y);
       }
-      // Right edge border touching plot
       yCtx.strokeStyle = "#1e293b";
       yCtx.beginPath();
       yCtx.moveTo(Y_AXIS_WIDTH - 0.5, y0);
@@ -206,7 +301,6 @@ export function TimeDomainChart({ result, params }: TimeDomainChartProps) {
         ctx.stroke();
       }
 
-      // Zero axis highlight
       const zeroY = y0 + paneH / 2;
       ctx.strokeStyle = "#26354d";
       ctx.beginPath();
@@ -214,7 +308,6 @@ export function TimeDomainChart({ result, params }: TimeDomainChartProps) {
       ctx.lineTo(plotW, zeroY);
       ctx.stroke();
 
-      // Vertical time divisions
       ctx.strokeStyle = "#162032";
       for (let v = 0; v <= divisions; v++) {
         const x = (v / divisions) * plotW;
@@ -224,7 +317,6 @@ export function TimeDomainChart({ result, params }: TimeDomainChartProps) {
         ctx.stroke();
       }
 
-      // Pane border
       ctx.strokeStyle = "#1e293b";
       ctx.strokeRect(0, y0, plotW, paneH);
       ctx.restore();
@@ -295,11 +387,9 @@ export function TimeDomainChart({ result, params }: TimeDomainChartProps) {
       ctx.restore();
     };
 
-    // Draw Y-Axes
     drawYAxisPane(padTop, topPaneH, baseYMax);
     drawYAxisPane(botPaneY, botPaneH, rfPeak);
 
-    // Draw Top Pane: Baseband Message vs Demodulated
     drawPlotGrid(padTop, topPaneH);
     if (showMessage) {
       drawTrace(result.message, padTop, topPaneH, baseYMax, "#38bdf8", 2.0);
@@ -324,7 +414,6 @@ export function TimeDomainChart({ result, params }: TimeDomainChartProps) {
       drawTrace(errArr, padTop, topPaneH, baseYMax, "#fb7185", 1.25, true, 0.9);
     }
 
-    // Draw Bottom Pane: Modulated RF Signal
     drawPlotGrid(botPaneY, botPaneH);
     if (showNoisyRf && params.noiseEnabled) {
       drawTrace(
@@ -361,7 +450,6 @@ export function TimeDomainChart({ result, params }: TimeDomainChartProps) {
       );
     }
 
-    // Time axis labels (actual time starting from startOffset)
     const startTimeMs = (result.time[startOffset] ?? 0) * 1000;
     ctx.fillStyle = "#64748b";
     ctx.font = "11px ui-monospace, SFMono-Regular, Menlo, monospace";
@@ -375,7 +463,6 @@ export function TimeDomainChart({ result, params }: TimeDomainChartProps) {
       ctx.fillText(`${tLabel}ms`, x, botPaneY + botPaneH + 6);
     }
 
-    // Hover crosshair
     if (hoverPlotX !== null && hoverPlotX >= 0 && hoverPlotX <= plotW) {
       ctx.save();
       ctx.strokeStyle = "rgba(148, 163, 184, 0.55)";
@@ -412,6 +499,15 @@ export function TimeDomainChart({ result, params }: TimeDomainChartProps) {
     ? `PASSBAND RF CHANNEL · Modulated s(t) & AWGN r(t) (${params.channelSnrDb} dB)`
     : "PASSBAND RF CHANNEL · Modulated s(t) (Ideal Noiseless)";
 
+  // Compute displayed start-end time range in ms for the scroller badge
+  const visibleSpanMs = isCanvasExpanded
+    ? (clampedWindowMs * (size.width - Y_AXIS_WIDTH)) / (plotW + PAD_RIGHT)
+    : clampedWindowMs;
+  const viewStartMs = isCanvasExpanded
+    ? clampedStartMs + activeFrac * Math.max(0, clampedWindowMs - visibleSpanMs)
+    : clampedStartMs;
+  const viewEndMs = Math.min(maxDurationMs, viewStartMs + visibleSpanMs);
+
   return (
     <div className="rounded-xl border border-slate-800 bg-[#0d131f] p-4 shadow-lg">
       <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
@@ -435,35 +531,21 @@ export function TimeDomainChart({ result, params }: TimeDomainChartProps) {
               max={Math.max(5, Math.floor(maxDurationMs))}
               step={0.5}
               value={clampedWindowMs}
-              onChange={(e) => setWindowMs(Number(e.target.value))}
-              className="dsp-slider w-24"
+              onChange={(e) => {
+                const next = Number(e.target.value);
+                setWindowMs(next);
+                if (next <= BASE_WINDOW_MS) {
+                  setScrollFrac(0);
+                  if (scrollRef.current) scrollRef.current.scrollLeft = 0;
+                }
+              }}
+              className="dsp-slider w-28 sm:w-36"
               aria-label="Oscilloscope time window in milliseconds"
             />
             <span className="w-14 text-right font-mono text-xs text-sky-300">
               {clampedWindowMs.toFixed(1)} ms
             </span>
           </div>
-
-          {maxStartMs > 0.1 && (
-            <div className="flex items-center gap-2 rounded-lg border border-slate-800 bg-[#080d16] px-2.5 py-1.5">
-              <span className="text-[11px] font-medium text-slate-400">
-                Scroll:
-              </span>
-              <input
-                type="range"
-                min={0}
-                max={Number(maxStartMs.toFixed(1))}
-                step={0.5}
-                value={clampedStartMs}
-                onChange={(e) => setWindowStartMs(Number(e.target.value))}
-                className="dsp-slider w-24"
-                aria-label="Scroll time window start position in milliseconds"
-              />
-              <span className="w-14 text-right font-mono text-xs text-emerald-300">
-                {clampedStartMs.toFixed(1)} ms
-              </span>
-            </div>
-          )}
         </div>
       </div>
 
@@ -511,18 +593,21 @@ export function TimeDomainChart({ result, params }: TimeDomainChartProps) {
           )}
         </div>
 
-        {isHorizontallyScrollable && (
-          <span className="font-mono text-[11px] text-sky-300/90">
-            Drag or use horizontal scrollbar below to pan ↔
-          </span>
-        )}
+        <span className="font-mono text-[11px] text-slate-400">
+          View:{" "}
+          <strong className="text-sky-300">
+            {viewStartMs.toFixed(1)}–{viewEndMs.toFixed(1)} ms
+          </strong>{" "}
+          / {maxDurationMs.toFixed(1)} ms
+        </span>
       </div>
 
       {/* Scrollable Viewport with Sticky Left Y-Axis */}
       <div ref={containerRef} className="relative w-full">
         <div
           ref={scrollRef}
-          className="relative flex w-full overflow-x-auto rounded-lg bg-[#080d16]"
+          onScroll={handleContainerScroll}
+          className="no-scrollbar relative flex w-full overflow-x-auto rounded-t-lg bg-[#080d16]"
         >
           {/* Sticky Y-Axis Strip */}
           <canvas
@@ -556,53 +641,124 @@ export function TimeDomainChart({ result, params }: TimeDomainChartProps) {
               style={{
                 width: plotW + PAD_RIGHT,
                 height: size.height,
-                touchAction: isHorizontallyScrollable ? "pan-x pan-y" : "none",
+                touchAction: "none",
               }}
-              className={`absolute inset-0 block ${
-                isHorizontallyScrollable
-                  ? isDragging
-                    ? "cursor-grabbing"
-                    : "cursor-grab"
-                  : "cursor-crosshair"
-              }`}
-              onPointerDown={(e) => {
-                if (!isHorizontallyScrollable || !scrollRef.current) return;
-                dragStateRef.current = {
-                  active: true,
-                  startX: e.clientX,
-                  startScrollLeft: scrollRef.current.scrollLeft,
-                };
-                setIsDragging(true);
-                e.currentTarget.setPointerCapture(e.pointerId);
-              }}
+              className="absolute inset-0 block cursor-crosshair"
               onPointerMove={(e) => {
-                if (dragStateRef.current.active && scrollRef.current) {
-                  const dx = e.clientX - dragStateRef.current.startX;
-                  scrollRef.current.scrollLeft =
-                    dragStateRef.current.startScrollLeft - dx;
-                  return;
-                }
                 const rect = e.currentTarget.getBoundingClientRect();
                 setHoverPlotX(e.clientX - rect.left);
               }}
+              onPointerLeave={() => setHoverPlotX(null)}
+            />
+          </div>
+        </div>
+
+        {/* Classic Full-Width Horizontal Scroller with Left / Right Buttons & Proportional Thumb */}
+        <div className="flex items-center gap-1 rounded-b-lg border-t border-slate-800 bg-[#090f1a] px-1.5 py-1.5 select-none">
+          <button
+            type="button"
+            disabled={!canScroll}
+            onPointerDown={() => startHoldScroll(-1)}
+            onPointerUp={stopHoldScroll}
+            onPointerLeave={stopHoldScroll}
+            onPointerCancel={stopHoldScroll}
+            aria-label="Scroll left"
+            title="Scroll left (hold to pan continuously)"
+            className="flex h-7 w-8 shrink-0 items-center justify-center rounded border border-slate-700/90 bg-[#0d1524] text-slate-200 transition-colors hover:border-sky-500/60 hover:bg-slate-800 hover:text-sky-300 active:bg-sky-500/20 disabled:cursor-not-allowed disabled:opacity-35"
+          >
+            <ChevronLeft className="h-4 w-4" />
+          </button>
+
+          <div
+            ref={trackRef}
+            onPointerDown={(e) => {
+              if (!canScroll || !trackRef.current) return;
+              // Clicking on the track (outside thumb) jumps thumb center to click position
+              const rect = trackRef.current.getBoundingClientRect();
+              const thumbW = Math.max(36, rect.width * thumbRatio);
+              const usableW = Math.max(1, rect.width - thumbW);
+              const clickOffset = e.clientX - rect.left - thumbW / 2;
+              applyScrollFraction(clickOffset / usableW);
+            }}
+            className="relative h-7 flex-1 cursor-pointer overflow-hidden rounded border border-slate-800 bg-[#060a12]"
+          >
+            <div
+              role="slider"
+              aria-label="Time axis horizontal scrollbar"
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={Math.round(activeFrac * 100)}
+              tabIndex={0}
+              style={{
+                width: `${(thumbRatio * 100).toFixed(2)}%`,
+                minWidth: canScroll ? "36px" : "100%",
+                left: canScroll
+                  ? `calc(${activeFrac} * (100% - max(${(thumbRatio * 100).toFixed(2)}%, 36px)))`
+                  : "0%",
+              }}
+              onPointerDown={(e) => {
+                e.stopPropagation();
+                if (!canScroll || !trackRef.current) return;
+                dragThumbRef.current = {
+                  active: true,
+                  startClientX: e.clientX,
+                  startFrac: activeFrac,
+                };
+                e.currentTarget.setPointerCapture(e.pointerId);
+              }}
+              onPointerMove={(e) => {
+                if (!dragThumbRef.current.active || !trackRef.current) return;
+                const rect = trackRef.current.getBoundingClientRect();
+                const thumbW = Math.max(36, rect.width * thumbRatio);
+                const usableW = Math.max(1, rect.width - thumbW);
+                const dx = e.clientX - dragThumbRef.current.startClientX;
+                applyScrollFraction(
+                  dragThumbRef.current.startFrac + dx / usableW
+                );
+              }}
               onPointerUp={(e) => {
-                if (dragStateRef.current.active) {
-                  dragStateRef.current.active = false;
-                  setIsDragging(false);
+                if (dragThumbRef.current.active) {
+                  dragThumbRef.current.active = false;
                   if (e.currentTarget.hasPointerCapture(e.pointerId)) {
                     e.currentTarget.releasePointerCapture(e.pointerId);
                   }
                 }
               }}
               onPointerCancel={() => {
-                dragStateRef.current.active = false;
-                setIsDragging(false);
+                dragThumbRef.current.active = false;
               }}
-              onPointerLeave={() => {
-                if (!dragStateRef.current.active) setHoverPlotX(null);
+              onKeyDown={(e) => {
+                if (e.key === "ArrowLeft") {
+                  e.preventDefault();
+                  stepScroll(-1);
+                } else if (e.key === "ArrowRight") {
+                  e.preventDefault();
+                  stepScroll(1);
+                }
               }}
-            />
+              className={`absolute top-1 bottom-1 flex items-center justify-center rounded transition-colors ${
+                canScroll
+                  ? "cursor-grab bg-sky-500/45 ring-1 ring-sky-400/70 hover:bg-sky-400/60 active:cursor-grabbing active:bg-sky-400/75"
+                  : "cursor-default bg-slate-800/70"
+              }`}
+            >
+              <span className="h-2.5 w-8 rounded-full bg-sky-200/40" />
+            </div>
           </div>
+
+          <button
+            type="button"
+            disabled={!canScroll}
+            onPointerDown={() => startHoldScroll(1)}
+            onPointerUp={stopHoldScroll}
+            onPointerLeave={stopHoldScroll}
+            onPointerCancel={stopHoldScroll}
+            aria-label="Scroll right"
+            title="Scroll right (hold to pan continuously)"
+            className="flex h-7 w-8 shrink-0 items-center justify-center rounded border border-slate-700/90 bg-[#0d1524] text-slate-200 transition-colors hover:border-sky-500/60 hover:bg-slate-800 hover:text-sky-300 active:bg-sky-500/20 disabled:cursor-not-allowed disabled:opacity-35"
+          >
+            <ChevronRight className="h-4 w-4" />
+          </button>
         </div>
 
         {/* Live crosshair readout bar */}
