@@ -18,21 +18,37 @@ interface HoverReadout {
   errorV: number;
 }
 
+const Y_AXIS_WIDTH = 56;
+const PAD_RIGHT = 16;
+const BASE_WINDOW_MS = 10;
+const MAX_PLOT_CANVAS_PX = 4096;
+
 export function TimeDomainChart({ result, params }: TimeDomainChartProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const yAxisCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const plotCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const dragStateRef = useRef<{
+    active: boolean;
+    startX: number;
+    startScrollLeft: number;
+  }>({ active: false, startX: 0, startScrollLeft: 0 });
 
   const maxDurationMs = (result.sampleCount / params.fs) * 1000;
   const [windowMs, setWindowMs] = useState<number>(8);
+  const [windowStartMs, setWindowStartMs] = useState<number>(2);
   const [showMessage, setShowMessage] = useState(true);
   const [showDemod, setShowDemod] = useState(true);
   const [showNoisyRf, setShowNoisyRf] = useState(true);
   const [showEnvelope, setShowEnvelope] = useState(true);
   const [showError, setShowError] = useState(false);
-  const [hoverX, setHoverX] = useState<number | null>(null);
+  const [hoverPlotX, setHoverPlotX] = useState<number | null>(null);
+  const [isDragging, setIsDragging] = useState(false);
   const [size, setSize] = useState({ width: 760, height: 420 });
 
   const clampedWindowMs = Math.min(windowMs, maxDurationMs);
+  const maxStartMs = Math.max(0, maxDurationMs - clampedWindowMs);
+  const clampedStartMs = Math.min(windowStartMs, maxStartMs);
 
   // Track responsive container width with ResizeObserver
   useEffect(() => {
@@ -53,7 +69,7 @@ export function TimeDomainChart({ result, params }: TimeDomainChartProps) {
     return () => observer.disconnect();
   }, []);
 
-  // Compute sample slice for the selected time window (skip initial 2ms edge transient if window allows)
+  // Compute sample slice for the selected time window & pan offset
   const visibleSampleCount = Math.max(
     64,
     Math.min(
@@ -61,25 +77,35 @@ export function TimeDomainChart({ result, params }: TimeDomainChartProps) {
       Math.floor((clampedWindowMs / 1000) * params.fs)
     )
   );
-  // Start slightly into steady state so zero-phase filter edges stay invisible
-  const startOffset =
-    result.sampleCount - visibleSampleCount > 256 ? 192 : 0;
+  const startOffset = Math.max(
+    0,
+    Math.min(
+      result.sampleCount - visibleSampleCount,
+      Math.floor((clampedStartMs / 1000) * params.fs)
+    )
+  );
 
-  // Compute hover readout at cursor x
+  // Expand plot canvas horizontally when Time Window increases above BASE_WINDOW_MS
+  const basePlotW = Math.max(160, size.width - Y_AXIS_WIDTH - PAD_RIGHT);
+  const zoomScale =
+    clampedWindowMs > BASE_WINDOW_MS ? clampedWindowMs / BASE_WINDOW_MS : 1;
+  const plotW = Math.min(
+    MAX_PLOT_CANVAS_PX,
+    Math.max(basePlotW, Math.round(basePlotW * zoomScale))
+  );
+  const isHorizontallyScrollable = plotW > basePlotW + 4;
+
+  // Compute hover readout at cursor x inside plot canvas
   let hoverReadout: HoverReadout | null = null;
-  const padLeft = 56;
-  const padRight = 18;
-  const plotW = Math.max(10, size.width - padLeft - padRight);
-
-  if (hoverX !== null && hoverX >= padLeft && hoverX <= padLeft + plotW) {
-    const frac = (hoverX - padLeft) / plotW;
+  if (hoverPlotX !== null && hoverPlotX >= 0 && hoverPlotX <= plotW) {
+    const frac = hoverPlotX / plotW;
     const idx = Math.min(
       result.sampleCount - 1,
       startOffset + Math.round(frac * (visibleSampleCount - 1))
     );
     hoverReadout = {
       sampleIndex: idx,
-      timeMs: (result.time[idx] - result.time[startOffset]) * 1000,
+      timeMs: result.time[idx] * 1000,
       messageV: result.message[idx],
       demodV: result.demodulated[idx],
       modulatedV: result.modulated[idx],
@@ -88,34 +114,43 @@ export function TimeDomainChart({ result, params }: TimeDomainChartProps) {
     };
   }
 
-  // Draw dual-pane oscilloscope on HiDPI canvas
+  const padTop = 22;
+  const padBottom = 28;
+  const paneGap = 28;
+  const totalPlotH = size.height - padTop - padBottom - paneGap;
+  const topPaneH = Math.floor(totalPlotH * 0.48);
+  const botPaneY = padTop + topPaneH + paneGap;
+  const botPaneH = totalPlotH - topPaneH;
+
+  // Draw sticky Y-axis + scrollable dual-pane oscilloscope on HiDPI canvases
   useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return;
+    const yCanvas = yAxisCanvasRef.current;
+    const pCanvas = plotCanvasRef.current;
+    if (!yCanvas || !pCanvas) return;
+    const yCtx = yCanvas.getContext("2d");
+    const ctx = pCanvas.getContext("2d");
+    if (!yCtx || !ctx) return;
 
     const dpr = window.devicePixelRatio || 1;
-    canvas.width = size.width * dpr;
-    canvas.height = size.height * dpr;
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-
-    const w = size.width;
     const h = size.height;
 
-    // Background
+    yCanvas.width = Y_AXIS_WIDTH * dpr;
+    yCanvas.height = h * dpr;
+    yCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+    const canvasW = plotW + PAD_RIGHT;
+    pCanvas.width = canvasW * dpr;
+    pCanvas.height = h * dpr;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+    // Backgrounds
+    yCtx.fillStyle = "#080d16";
+    yCtx.fillRect(0, 0, Y_AXIS_WIDTH, h);
+
     ctx.fillStyle = "#080d16";
-    ctx.fillRect(0, 0, w, h);
+    ctx.fillRect(0, 0, canvasW, h);
 
-    const padTop = 22;
-    const padBottom = 28;
-    const paneGap = 28;
-    const totalPlotH = h - padTop - padBottom - paneGap;
-    const topPaneH = Math.floor(totalPlotH * 0.48);
-    const botPaneY = padTop + topPaneH + paneGap;
-    const botPaneH = totalPlotH - topPaneH;
-
-    // Determine Y-axis scales
+    // Determine Y-axis scales across visible slice
     const msgPeak = Math.max(params.Am * 1.25, 0.5);
     let demodPeak = msgPeak;
     for (let i = startOffset; i < startOffset + visibleSampleCount; i++) {
@@ -125,52 +160,64 @@ export function TimeDomainChart({ result, params }: TimeDomainChartProps) {
     const baseYMax = Math.min(Math.max(msgPeak, demodPeak), params.Am * 3.0);
 
     let rfPeak = Math.max(
-      params.Ac * (params.modulationType === "am-dsb-fc" ? 1 + params.amIndex : Math.max(1, params.amIndex)) * 1.15,
+      params.Ac *
+        (params.modulationType === "am-dsb-fc"
+          ? 1 + params.amIndex
+          : Math.max(1, params.amIndex)) *
+        1.15,
       params.Ac * 1.25
     );
     if (params.noiseEnabled && params.channelSnrDb < 15) {
       rfPeak *= 1.35;
     }
 
-    const drawGrid = (
-      y0: number,
-      paneH: number,
-      yMax: number,
-      label: string,
-      unit: string
-    ) => {
+    const drawYAxisPane = (y0: number, paneH: number, yMax: number) => {
+      yCtx.save();
+      yCtx.fillStyle = "#64748b";
+      yCtx.font = "11px ui-monospace, SFMono-Regular, Menlo, monospace";
+      yCtx.textAlign = "right";
+      yCtx.textBaseline = "middle";
+      for (let g = 0; g <= 4; g++) {
+        const y = y0 + (g / 4) * paneH;
+        const val = yMax - (g / 4) * (2 * yMax);
+        yCtx.fillText(`${val.toFixed(1)}V`, Y_AXIS_WIDTH - 8, y);
+      }
+      // Right edge border touching plot
+      yCtx.strokeStyle = "#1e293b";
+      yCtx.beginPath();
+      yCtx.moveTo(Y_AXIS_WIDTH - 0.5, y0);
+      yCtx.lineTo(Y_AXIS_WIDTH - 0.5, y0 + paneH);
+      yCtx.stroke();
+      yCtx.restore();
+    };
+
+    const divisions = Math.max(8, Math.round(plotW / 95));
+
+    const drawPlotGrid = (y0: number, paneH: number) => {
       ctx.save();
       ctx.strokeStyle = "#162032";
       ctx.lineWidth = 1;
 
-      // Horizontal grid lines (4 intervals)
       for (let g = 0; g <= 4; g++) {
         const y = y0 + (g / 4) * paneH;
         ctx.beginPath();
-        ctx.moveTo(padLeft, y);
-        ctx.lineTo(padLeft + plotW, y);
+        ctx.moveTo(0, y);
+        ctx.lineTo(plotW, y);
         ctx.stroke();
-
-        const val = yMax - (g / 4) * (2 * yMax);
-        ctx.fillStyle = "#64748b";
-        ctx.font = "11px ui-monospace, SFMono-Regular, Menlo, monospace";
-        ctx.textAlign = "right";
-        ctx.textBaseline = "middle";
-        ctx.fillText(`${val.toFixed(1)}${unit}`, padLeft - 8, y);
       }
 
       // Zero axis highlight
       const zeroY = y0 + paneH / 2;
       ctx.strokeStyle = "#26354d";
       ctx.beginPath();
-      ctx.moveTo(padLeft, zeroY);
-      ctx.lineTo(padLeft + plotW, zeroY);
+      ctx.moveTo(0, zeroY);
+      ctx.lineTo(plotW, zeroY);
       ctx.stroke();
 
-      // Vertical time divisions (8 divisions)
+      // Vertical time divisions
       ctx.strokeStyle = "#162032";
-      for (let v = 0; v <= 8; v++) {
-        const x = padLeft + (v / 8) * plotW;
+      for (let v = 0; v <= divisions; v++) {
+        const x = (v / divisions) * plotW;
         ctx.beginPath();
         ctx.moveTo(x, y0);
         ctx.lineTo(x, y0 + paneH);
@@ -179,14 +226,7 @@ export function TimeDomainChart({ result, params }: TimeDomainChartProps) {
 
       // Pane border
       ctx.strokeStyle = "#1e293b";
-      ctx.strokeRect(padLeft, y0, plotW, paneH);
-
-      // Pane title tag
-      ctx.fillStyle = "#94a3b8";
-      ctx.font = "600 11px system-ui, -apple-system, sans-serif";
-      ctx.textAlign = "left";
-      ctx.textBaseline = "bottom";
-      ctx.fillText(label, padLeft, y0 - 5);
+      ctx.strokeRect(0, y0, plotW, paneH);
       ctx.restore();
     };
 
@@ -202,7 +242,7 @@ export function TimeDomainChart({ result, params }: TimeDomainChartProps) {
     ) => {
       ctx.save();
       ctx.beginPath();
-      ctx.rect(padLeft, y0, plotW, paneH);
+      ctx.rect(0, y0, plotW, paneH);
       ctx.clip();
 
       ctx.strokeStyle = color;
@@ -211,9 +251,8 @@ export function TimeDomainChart({ result, params }: TimeDomainChartProps) {
       if (dashed) ctx.setLineDash([5, 4]);
 
       const midY = y0 + paneH / 2;
-      const scaleY = (paneH / 2) / yMax;
+      const scaleY = paneH / 2 / yMax;
 
-      // Downsample min-max envelope per pixel when samples > 2 * plotW to preserve sharp RF peaks
       if (visibleSampleCount > plotW * 2) {
         const pxCount = Math.floor(plotW);
         ctx.beginPath();
@@ -233,21 +272,20 @@ export function TimeDomainChart({ result, params }: TimeDomainChartProps) {
             if (val < minV) minV = val;
             if (val > maxV) maxV = val;
           }
-          const x = padLeft + px;
           const yTop = midY - maxV * scaleY;
           const yBot = midY - minV * scaleY;
           if (px === 0) {
-            ctx.moveTo(x, yTop);
+            ctx.moveTo(px, yTop);
           } else {
-            ctx.lineTo(x, yTop);
+            ctx.lineTo(px, yTop);
           }
-          ctx.lineTo(x, yBot);
+          ctx.lineTo(px, yBot);
         }
         ctx.stroke();
       } else {
         ctx.beginPath();
         for (let i = 0; i < visibleSampleCount; i++) {
-          const x = padLeft + (i / (visibleSampleCount - 1)) * plotW;
+          const x = (i / (visibleSampleCount - 1)) * plotW;
           const y = midY - data[startOffset + i] * scaleY;
           if (i === 0) ctx.moveTo(x, y);
           else ctx.lineTo(x, y);
@@ -257,15 +295,12 @@ export function TimeDomainChart({ result, params }: TimeDomainChartProps) {
       ctx.restore();
     };
 
-    // Draw Top Pane: Baseband Message vs Demodulated
-    drawGrid(
-      padTop,
-      topPaneH,
-      baseYMax,
-      "BASEBAND CHANNEL · Message m(t) vs. Demodulated m̂(t)",
-      "V"
-    );
+    // Draw Y-Axes
+    drawYAxisPane(padTop, topPaneH, baseYMax);
+    drawYAxisPane(botPaneY, botPaneH, rfPeak);
 
+    // Draw Top Pane: Baseband Message vs Demodulated
+    drawPlotGrid(padTop, topPaneH);
     if (showMessage) {
       drawTrace(result.message, padTop, topPaneH, baseYMax, "#38bdf8", 2.0);
     }
@@ -290,12 +325,7 @@ export function TimeDomainChart({ result, params }: TimeDomainChartProps) {
     }
 
     // Draw Bottom Pane: Modulated RF Signal
-    const rfTitle =
-      params.noiseEnabled
-        ? `PASSBAND RF CHANNEL · Modulated s(t) & AWGN r(t) (${params.channelSnrDb} dB)`
-        : "PASSBAND RF CHANNEL · Modulated s(t) (Ideal Noiseless)";
-    drawGrid(botPaneY, botPaneH, rfPeak, rfTitle, "V");
-
+    drawPlotGrid(botPaneY, botPaneH);
     if (showNoisyRf && params.noiseEnabled) {
       drawTrace(
         result.noisyModulated,
@@ -318,7 +348,6 @@ export function TimeDomainChart({ result, params }: TimeDomainChartProps) {
       false,
       0.95
     );
-
     if (showEnvelope && params.modulationType !== "fm") {
       drawTrace(
         result.auxiliaryTrace,
@@ -332,28 +361,31 @@ export function TimeDomainChart({ result, params }: TimeDomainChartProps) {
       );
     }
 
-    // Time axis labels
+    // Time axis labels (actual time starting from startOffset)
+    const startTimeMs = (result.time[startOffset] ?? 0) * 1000;
     ctx.fillStyle = "#64748b";
     ctx.font = "11px ui-monospace, SFMono-Regular, Menlo, monospace";
-    ctx.textAlign = "center";
     ctx.textBaseline = "top";
-    for (let v = 0; v <= 8; v++) {
-      const x = padLeft + (v / 8) * plotW;
-      const tLabel = ((v / 8) * clampedWindowMs).toFixed(1);
+    for (let v = 0; v <= divisions; v++) {
+      const x = (v / divisions) * plotW;
+      const tLabel = (startTimeMs + (v / divisions) * clampedWindowMs).toFixed(
+        1
+      );
+      ctx.textAlign = v === 0 ? "left" : v === divisions ? "right" : "center";
       ctx.fillText(`${tLabel}ms`, x, botPaneY + botPaneH + 6);
     }
 
     // Hover crosshair
-    if (hoverX !== null && hoverX >= padLeft && hoverX <= padLeft + plotW) {
+    if (hoverPlotX !== null && hoverPlotX >= 0 && hoverPlotX <= plotW) {
       ctx.save();
       ctx.strokeStyle = "rgba(148, 163, 184, 0.55)";
       ctx.lineWidth = 1;
       ctx.setLineDash([4, 4]);
       ctx.beginPath();
-      ctx.moveTo(hoverX, padTop);
-      ctx.lineTo(hoverX, padTop + topPaneH);
-      ctx.moveTo(hoverX, botPaneY);
-      ctx.lineTo(hoverX, botPaneY + botPaneH);
+      ctx.moveTo(hoverPlotX, padTop);
+      ctx.lineTo(hoverPlotX, padTop + topPaneH);
+      ctx.moveTo(hoverPlotX, botPaneY);
+      ctx.lineTo(hoverPlotX, botPaneY + botPaneH);
       ctx.stroke();
       ctx.restore();
     }
@@ -369,9 +401,16 @@ export function TimeDomainChart({ result, params }: TimeDomainChartProps) {
     showNoisyRf,
     showEnvelope,
     showError,
-    hoverX,
+    hoverPlotX,
     plotW,
+    topPaneH,
+    botPaneY,
+    botPaneH,
   ]);
+
+  const rfTitle = params.noiseEnabled
+    ? `PASSBAND RF CHANNEL · Modulated s(t) & AWGN r(t) (${params.channelSnrDb} dB)`
+    : "PASSBAND RF CHANNEL · Modulated s(t) (Ideal Noiseless)";
 
   return (
     <div className="rounded-xl border border-slate-800 bg-[#0d131f] p-4 shadow-lg">
@@ -404,70 +443,177 @@ export function TimeDomainChart({ result, params }: TimeDomainChartProps) {
               {clampedWindowMs.toFixed(1)} ms
             </span>
           </div>
+
+          {maxStartMs > 0.1 && (
+            <div className="flex items-center gap-2 rounded-lg border border-slate-800 bg-[#080d16] px-2.5 py-1.5">
+              <span className="text-[11px] font-medium text-slate-400">
+                Scroll:
+              </span>
+              <input
+                type="range"
+                min={0}
+                max={Number(maxStartMs.toFixed(1))}
+                step={0.5}
+                value={clampedStartMs}
+                onChange={(e) => setWindowStartMs(Number(e.target.value))}
+                className="dsp-slider w-24"
+                aria-label="Scroll time window start position in milliseconds"
+              />
+              <span className="w-14 text-right font-mono text-xs text-emerald-300">
+                {clampedStartMs.toFixed(1)} ms
+              </span>
+            </div>
+          )}
         </div>
       </div>
 
       {/* Trace legend & toggle pills */}
-      <div className="mb-3 flex flex-wrap items-center gap-2 text-xs">
-        <TraceToggle
-          active={showMessage}
-          onClick={() => setShowMessage((v) => !v)}
-          color="#38bdf8"
-          label="Message m(t)"
-        />
-        <TraceToggle
-          active={showDemod}
-          onClick={() => setShowDemod((v) => !v)}
-          color="#34d399"
-          label="Demodulated m̂(t)"
-        />
-        <TraceToggle
-          active={showError}
-          onClick={() => setShowError((v) => !v)}
-          color="#fb7185"
-          label="Error (m̂ - m)"
-        />
-        <span className="mx-1 hidden h-4 w-px bg-slate-800 sm:inline-block" />
-        <span className="inline-flex items-center gap-1.5 rounded-md border border-slate-800 bg-[#080d16] px-2 py-1 text-slate-300">
-          <span className="h-2 w-2 rounded-full bg-[#a78bfa]" />
-          Modulated s(t)
-        </span>
-        {params.noiseEnabled && (
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+        <div className="flex flex-wrap items-center gap-2">
           <TraceToggle
-            active={showNoisyRf}
-            onClick={() => setShowNoisyRf((v) => !v)}
-            color="#fbbf24"
-            label="Noisy r(t)"
+            active={showMessage}
+            onClick={() => setShowMessage((v) => !v)}
+            color="#38bdf8"
+            label="Message m(t)"
           />
-        )}
-        {params.modulationType !== "fm" && (
           <TraceToggle
-            active={showEnvelope}
-            onClick={() => setShowEnvelope((v) => !v)}
-            color="#22d3ee"
-            label="AM Envelope Guide"
+            active={showDemod}
+            onClick={() => setShowDemod((v) => !v)}
+            color="#34d399"
+            label="Demodulated m̂(t)"
           />
+          <TraceToggle
+            active={showError}
+            onClick={() => setShowError((v) => !v)}
+            color="#fb7185"
+            label="Error (m̂ - m)"
+          />
+          <span className="mx-1 hidden h-4 w-px bg-slate-800 sm:inline-block" />
+          <span className="inline-flex items-center gap-1.5 rounded-md border border-slate-800 bg-[#080d16] px-2 py-1 text-slate-300">
+            <span className="h-2 w-2 rounded-full bg-[#a78bfa]" />
+            Modulated s(t)
+          </span>
+          {params.noiseEnabled && (
+            <TraceToggle
+              active={showNoisyRf}
+              onClick={() => setShowNoisyRf((v) => !v)}
+              color="#fbbf24"
+              label="Noisy r(t)"
+            />
+          )}
+          {params.modulationType !== "fm" && (
+            <TraceToggle
+              active={showEnvelope}
+              onClick={() => setShowEnvelope((v) => !v)}
+              color="#22d3ee"
+              label="AM Envelope Guide"
+            />
+          )}
+        </div>
+
+        {isHorizontallyScrollable && (
+          <span className="font-mono text-[11px] text-sky-300/90">
+            Drag or use horizontal scrollbar below to pan ↔
+          </span>
         )}
       </div>
 
+      {/* Scrollable Viewport with Sticky Left Y-Axis */}
       <div ref={containerRef} className="relative w-full">
-        <canvas
-          ref={canvasRef}
-          style={{ width: size.width, height: size.height, touchAction: "none" }}
-          className="block w-full cursor-crosshair rounded-lg"
-          onPointerMove={(e) => {
-            const rect = e.currentTarget.getBoundingClientRect();
-            setHoverX(e.clientX - rect.left);
-          }}
-          onPointerLeave={() => setHoverX(null)}
-        />
+        <div
+          ref={scrollRef}
+          className="relative flex w-full overflow-x-auto rounded-lg bg-[#080d16]"
+        >
+          {/* Sticky Y-Axis Strip */}
+          <canvas
+            ref={yAxisCanvasRef}
+            style={{ width: Y_AXIS_WIDTH, height: size.height }}
+            className="sticky left-0 z-10 shrink-0 bg-[#080d16]"
+          />
+
+          {/* Scrollable Signal Plot Canvas + Sticky Pane Labels */}
+          <div
+            className="relative shrink-0"
+            style={{ width: plotW + PAD_RIGHT, height: size.height }}
+          >
+            <div className="pointer-events-none sticky left-14 z-10 h-full w-0">
+              <div
+                style={{ top: padTop - 17 }}
+                className="absolute left-1 whitespace-nowrap text-[11px] font-semibold text-slate-400"
+              >
+                BASEBAND CHANNEL · Message m(t) vs. Demodulated m̂(t)
+              </div>
+              <div
+                style={{ top: botPaneY - 17 }}
+                className="absolute left-1 whitespace-nowrap text-[11px] font-semibold text-slate-400"
+              >
+                {rfTitle}
+              </div>
+            </div>
+
+            <canvas
+              ref={plotCanvasRef}
+              style={{
+                width: plotW + PAD_RIGHT,
+                height: size.height,
+                touchAction: isHorizontallyScrollable ? "pan-x pan-y" : "none",
+              }}
+              className={`absolute inset-0 block ${
+                isHorizontallyScrollable
+                  ? isDragging
+                    ? "cursor-grabbing"
+                    : "cursor-grab"
+                  : "cursor-crosshair"
+              }`}
+              onPointerDown={(e) => {
+                if (!isHorizontallyScrollable || !scrollRef.current) return;
+                dragStateRef.current = {
+                  active: true,
+                  startX: e.clientX,
+                  startScrollLeft: scrollRef.current.scrollLeft,
+                };
+                setIsDragging(true);
+                e.currentTarget.setPointerCapture(e.pointerId);
+              }}
+              onPointerMove={(e) => {
+                if (dragStateRef.current.active && scrollRef.current) {
+                  const dx = e.clientX - dragStateRef.current.startX;
+                  scrollRef.current.scrollLeft =
+                    dragStateRef.current.startScrollLeft - dx;
+                  return;
+                }
+                const rect = e.currentTarget.getBoundingClientRect();
+                setHoverPlotX(e.clientX - rect.left);
+              }}
+              onPointerUp={(e) => {
+                if (dragStateRef.current.active) {
+                  dragStateRef.current.active = false;
+                  setIsDragging(false);
+                  if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                    e.currentTarget.releasePointerCapture(e.pointerId);
+                  }
+                }
+              }}
+              onPointerCancel={() => {
+                dragStateRef.current.active = false;
+                setIsDragging(false);
+              }}
+              onPointerLeave={() => {
+                if (!dragStateRef.current.active) setHoverPlotX(null);
+              }}
+            />
+          </div>
+        </div>
 
         {/* Live crosshair readout bar */}
         <div className="mt-2 flex min-h-[26px] flex-wrap items-center gap-x-4 gap-y-1 rounded-md border border-slate-800/80 bg-[#080d16] px-3 py-1 font-mono text-[11px] text-slate-300">
           {hoverReadout ? (
             <>
               <span className="text-slate-400">
-                t = <strong className="text-slate-100">{hoverReadout.timeMs.toFixed(3)} ms</strong>
+                t ={" "}
+                <strong className="text-slate-100">
+                  {hoverReadout.timeMs.toFixed(3)} ms
+                </strong>
               </span>
               <span className="text-sky-400">
                 m(t): {hoverReadout.messageV.toFixed(3)} V
