@@ -19,17 +19,10 @@ interface HoverReadout {
   errorV: number;
 }
 
-const Y_AXIS_WIDTH = 56;
-const PAD_RIGHT = 16;
-const BASE_WINDOW_MS = 10;
-const MAX_PLOT_CANVAS_PX = 4096;
-
 export function TimeDomainChart({ result, params }: TimeDomainChartProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
-  const scrollRef = useRef<HTMLDivElement | null>(null);
   const trackRef = useRef<HTMLDivElement | null>(null);
-  const yAxisCanvasRef = useRef<HTMLCanvasElement | null>(null);
-  const plotCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
   const dragThumbRef = useRef<{
     active: boolean;
@@ -46,13 +39,12 @@ export function TimeDomainChart({ result, params }: TimeDomainChartProps) {
   const maxDurationMs = (result.sampleCount / params.fs) * 1000;
   const [windowMs, setWindowMs] = useState<number>(8);
   const [windowStartMs, setWindowStartMs] = useState<number>(2);
-  const [scrollFrac, setScrollFrac] = useState<number>(0);
   const [showMessage, setShowMessage] = useState(true);
   const [showDemod, setShowDemod] = useState(true);
   const [showNoisyRf, setShowNoisyRf] = useState(true);
   const [showEnvelope, setShowEnvelope] = useState(true);
   const [showError, setShowError] = useState(false);
-  const [hoverPlotX, setHoverPlotX] = useState<number | null>(null);
+  const [hoverX, setHoverX] = useState<number | null>(null);
   const [size, setSize] = useState({ width: 760, height: 420 });
 
   const clampedWindowMs = Math.min(windowMs, maxDurationMs);
@@ -87,83 +79,49 @@ export function TimeDomainChart({ result, params }: TimeDomainChartProps) {
     };
   }, []);
 
-  // Compute sample slice for the selected time window & pan offset
+  // Compute sample slice for the selected time window & pan start position
   const visibleSampleCount = Math.max(
     64,
     Math.min(
       result.sampleCount,
-      Math.floor((clampedWindowMs / 1000) * params.fs)
+      Math.round((clampedWindowMs / 1000) * params.fs)
     )
   );
   const startOffset = Math.max(
     0,
     Math.min(
       result.sampleCount - visibleSampleCount,
-      Math.floor((clampedStartMs / 1000) * params.fs)
+      Math.round((clampedStartMs / 1000) * params.fs)
     )
   );
 
-  // Expand plot canvas horizontally when Time Window increases above BASE_WINDOW_MS
-  const basePlotW = Math.max(160, size.width - Y_AXIS_WIDTH - PAD_RIGHT);
-  const zoomScale =
-    clampedWindowMs > BASE_WINDOW_MS ? clampedWindowMs / BASE_WINDOW_MS : 1;
-  const plotW = Math.min(
-    MAX_PLOT_CANVAS_PX,
-    Math.max(basePlotW, Math.round(basePlotW * zoomScale))
-  );
-  const isCanvasExpanded = plotW > basePlotW + 4;
-  const maxScrollPx = Math.max(0, plotW + PAD_RIGHT - (size.width - Y_AXIS_WIDTH));
-
-  // Keep scrollFrac synced with DOM scrollLeft when canvas is expanded
-  const handleContainerScroll = () => {
-    if (!isCanvasExpanded || !scrollRef.current || maxScrollPx <= 0) return;
-    const f = Math.max(0, Math.min(1, scrollRef.current.scrollLeft / maxScrollPx));
-    setScrollFrac(f);
-  };
-
-  // Unified scroller state:
-  // - If Time Window > 10ms (canvas expanded), scroller pans the expanded canvas (thumb = basePlotW / plotW).
-  // - If Time Window <= 10ms (fit to width), scroller pans windowStartMs across the full buffer (thumb = clampedWindowMs / maxDurationMs).
-  const thumbRatio = isCanvasExpanded
-    ? Math.max(0.06, Math.min(1, (size.width - Y_AXIS_WIDTH) / (plotW + PAD_RIGHT)))
-    : maxStartMs > 0.05
-    ? Math.max(0.06, Math.min(1, clampedWindowMs / maxDurationMs))
-    : 1;
-
-  const activeFrac = isCanvasExpanded
-    ? Math.max(0, Math.min(1, scrollFrac))
-    : maxStartMs > 0.05
+  // Unified scroller math: thumb scales directly as (clampedWindowMs / maxDurationMs)
+  const canScroll = maxStartMs > 0.05;
+  const thumbRatio =
+    maxDurationMs > 0
+      ? Math.max(0.05, Math.min(1, clampedWindowMs / maxDurationMs))
+      : 1;
+  const activeFrac = canScroll
     ? Math.max(0, Math.min(1, clampedStartMs / maxStartMs))
     : 0;
 
-  const canScroll = isCanvasExpanded || maxStartMs > 0.05;
-
   const applyScrollFraction = (nextFrac: number) => {
+    if (!canScroll) return;
     const clamped = Math.max(0, Math.min(1, nextFrac));
-    if (isCanvasExpanded && scrollRef.current) {
-      scrollRef.current.scrollLeft = clamped * maxScrollPx;
-      setScrollFrac(clamped);
-    } else if (maxStartMs > 0.05) {
-      setWindowStartMs(Number((clamped * maxStartMs).toFixed(2)));
-    }
+    setWindowStartMs(Number((clamped * maxStartMs).toFixed(2)));
   };
 
   const stepScroll = (direction: -1 | 1) => {
-    // Step ~20% of visible thumb width per click for precise positioning
-    const step = Math.max(0.02, thumbRatio * 0.2);
-    if (isCanvasExpanded && scrollRef.current && maxScrollPx > 0) {
-      const current = scrollRef.current.scrollLeft / maxScrollPx;
-      applyScrollFraction(current + direction * step);
-    } else if (maxStartMs > 0.05) {
-      setWindowStartMs((prev) => {
-        const clampedPrev = Math.min(prev, maxStartMs);
-        const nextFrac = Math.max(
-          0,
-          Math.min(1, clampedPrev / maxStartMs + direction * step)
-        );
-        return Number((nextFrac * maxStartMs).toFixed(2));
-      });
-    }
+    if (!canScroll) return;
+    const step = Math.max(0.015, thumbRatio * 0.2);
+    setWindowStartMs((prev) => {
+      const clampedPrev = Math.min(prev, maxStartMs);
+      const nextFrac = Math.max(
+        0,
+        Math.min(1, clampedPrev / maxStartMs + direction * step)
+      );
+      return Number((nextFrac * maxStartMs).toFixed(2));
+    });
   };
 
   useEffect(() => {
@@ -191,10 +149,14 @@ export function TimeDomainChart({ result, params }: TimeDomainChartProps) {
     }, 220);
   };
 
-  // Compute hover readout at cursor x inside plot canvas
+  // Compute hover readout at cursor x
   let hoverReadout: HoverReadout | null = null;
-  if (hoverPlotX !== null && hoverPlotX >= 0 && hoverPlotX <= plotW) {
-    const frac = hoverPlotX / plotW;
+  const padLeft = 56;
+  const padRight = 18;
+  const plotW = Math.max(10, size.width - padLeft - padRight);
+
+  if (hoverX !== null && hoverX >= padLeft && hoverX <= padLeft + plotW) {
+    const frac = (hoverX - padLeft) / plotW;
     const idx = Math.min(
       result.sampleCount - 1,
       startOffset + Math.round(frac * (visibleSampleCount - 1))
@@ -210,41 +172,31 @@ export function TimeDomainChart({ result, params }: TimeDomainChartProps) {
     };
   }
 
-  const padTop = 22;
-  const padBottom = 28;
-  const paneGap = 28;
-  const totalPlotH = size.height - padTop - padBottom - paneGap;
-  const topPaneH = Math.floor(totalPlotH * 0.48);
-  const botPaneY = padTop + topPaneH + paneGap;
-  const botPaneH = totalPlotH - topPaneH;
-
-  // Draw sticky Y-axis + scrollable dual-pane oscilloscope on HiDPI canvases
+  // Draw dual-pane oscilloscope on HiDPI canvas
   useEffect(() => {
-    const yCanvas = yAxisCanvasRef.current;
-    const pCanvas = plotCanvasRef.current;
-    if (!yCanvas || !pCanvas) return;
-    const yCtx = yCanvas.getContext("2d");
-    const ctx = pCanvas.getContext("2d");
-    if (!yCtx || !ctx) return;
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
 
     const dpr = window.devicePixelRatio || 1;
-    const h = size.height;
-
-    yCanvas.width = Y_AXIS_WIDTH * dpr;
-    yCanvas.height = h * dpr;
-    yCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
-
-    const canvasW = plotW + PAD_RIGHT;
-    pCanvas.width = canvasW * dpr;
-    pCanvas.height = h * dpr;
+    canvas.width = size.width * dpr;
+    canvas.height = size.height * dpr;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-    // Backgrounds
-    yCtx.fillStyle = "#080d16";
-    yCtx.fillRect(0, 0, Y_AXIS_WIDTH, h);
+    const w = size.width;
+    const h = size.height;
 
     ctx.fillStyle = "#080d16";
-    ctx.fillRect(0, 0, canvasW, h);
+    ctx.fillRect(0, 0, w, h);
+
+    const padTop = 22;
+    const padBottom = 28;
+    const paneGap = 28;
+    const totalPlotH = h - padTop - padBottom - paneGap;
+    const topPaneH = Math.floor(totalPlotH * 0.48);
+    const botPaneY = padTop + topPaneH + paneGap;
+    const botPaneH = totalPlotH - topPaneH;
 
     // Determine Y-axis scales across visible slice
     const msgPeak = Math.max(params.Am * 1.25, 0.5);
@@ -267,28 +219,13 @@ export function TimeDomainChart({ result, params }: TimeDomainChartProps) {
       rfPeak *= 1.35;
     }
 
-    const drawYAxisPane = (y0: number, paneH: number, yMax: number) => {
-      yCtx.save();
-      yCtx.fillStyle = "#64748b";
-      yCtx.font = "11px ui-monospace, SFMono-Regular, Menlo, monospace";
-      yCtx.textAlign = "right";
-      yCtx.textBaseline = "middle";
-      for (let g = 0; g <= 4; g++) {
-        const y = y0 + (g / 4) * paneH;
-        const val = yMax - (g / 4) * (2 * yMax);
-        yCtx.fillText(`${val.toFixed(1)}V`, Y_AXIS_WIDTH - 8, y);
-      }
-      yCtx.strokeStyle = "#1e293b";
-      yCtx.beginPath();
-      yCtx.moveTo(Y_AXIS_WIDTH - 0.5, y0);
-      yCtx.lineTo(Y_AXIS_WIDTH - 0.5, y0 + paneH);
-      yCtx.stroke();
-      yCtx.restore();
-    };
-
-    const divisions = Math.max(8, Math.round(plotW / 95));
-
-    const drawPlotGrid = (y0: number, paneH: number) => {
+    const drawGrid = (
+      y0: number,
+      paneH: number,
+      yMax: number,
+      label: string,
+      unit: string
+    ) => {
       ctx.save();
       ctx.strokeStyle = "#162032";
       ctx.lineWidth = 1;
@@ -296,21 +233,28 @@ export function TimeDomainChart({ result, params }: TimeDomainChartProps) {
       for (let g = 0; g <= 4; g++) {
         const y = y0 + (g / 4) * paneH;
         ctx.beginPath();
-        ctx.moveTo(0, y);
-        ctx.lineTo(plotW, y);
+        ctx.moveTo(padLeft, y);
+        ctx.lineTo(padLeft + plotW, y);
         ctx.stroke();
+
+        const val = yMax - (g / 4) * (2 * yMax);
+        ctx.fillStyle = "#64748b";
+        ctx.font = "11px ui-monospace, SFMono-Regular, Menlo, monospace";
+        ctx.textAlign = "right";
+        ctx.textBaseline = "middle";
+        ctx.fillText(`${val.toFixed(1)}${unit}`, padLeft - 8, y);
       }
 
       const zeroY = y0 + paneH / 2;
       ctx.strokeStyle = "#26354d";
       ctx.beginPath();
-      ctx.moveTo(0, zeroY);
-      ctx.lineTo(plotW, zeroY);
+      ctx.moveTo(padLeft, zeroY);
+      ctx.lineTo(padLeft + plotW, zeroY);
       ctx.stroke();
 
       ctx.strokeStyle = "#162032";
-      for (let v = 0; v <= divisions; v++) {
-        const x = (v / divisions) * plotW;
+      for (let v = 0; v <= 8; v++) {
+        const x = padLeft + (v / 8) * plotW;
         ctx.beginPath();
         ctx.moveTo(x, y0);
         ctx.lineTo(x, y0 + paneH);
@@ -318,7 +262,13 @@ export function TimeDomainChart({ result, params }: TimeDomainChartProps) {
       }
 
       ctx.strokeStyle = "#1e293b";
-      ctx.strokeRect(0, y0, plotW, paneH);
+      ctx.strokeRect(padLeft, y0, plotW, paneH);
+
+      ctx.fillStyle = "#94a3b8";
+      ctx.font = "600 11px system-ui, -apple-system, sans-serif";
+      ctx.textAlign = "left";
+      ctx.textBaseline = "bottom";
+      ctx.fillText(label, padLeft, y0 - 5);
       ctx.restore();
     };
 
@@ -334,7 +284,7 @@ export function TimeDomainChart({ result, params }: TimeDomainChartProps) {
     ) => {
       ctx.save();
       ctx.beginPath();
-      ctx.rect(0, y0, plotW, paneH);
+      ctx.rect(padLeft, y0, plotW, paneH);
       ctx.clip();
 
       ctx.strokeStyle = color;
@@ -364,20 +314,21 @@ export function TimeDomainChart({ result, params }: TimeDomainChartProps) {
             if (val < minV) minV = val;
             if (val > maxV) maxV = val;
           }
+          const x = padLeft + px;
           const yTop = midY - maxV * scaleY;
           const yBot = midY - minV * scaleY;
           if (px === 0) {
-            ctx.moveTo(px, yTop);
+            ctx.moveTo(x, yTop);
           } else {
-            ctx.lineTo(px, yTop);
+            ctx.lineTo(x, yTop);
           }
-          ctx.lineTo(px, yBot);
+          ctx.lineTo(x, yBot);
         }
         ctx.stroke();
       } else {
         ctx.beginPath();
         for (let i = 0; i < visibleSampleCount; i++) {
-          const x = (i / (visibleSampleCount - 1)) * plotW;
+          const x = padLeft + (i / (visibleSampleCount - 1)) * plotW;
           const y = midY - data[startOffset + i] * scaleY;
           if (i === 0) ctx.moveTo(x, y);
           else ctx.lineTo(x, y);
@@ -387,10 +338,14 @@ export function TimeDomainChart({ result, params }: TimeDomainChartProps) {
       ctx.restore();
     };
 
-    drawYAxisPane(padTop, topPaneH, baseYMax);
-    drawYAxisPane(botPaneY, botPaneH, rfPeak);
+    drawGrid(
+      padTop,
+      topPaneH,
+      baseYMax,
+      "BASEBAND CHANNEL · Message m(t) vs. Demodulated m̂(t)",
+      "V"
+    );
 
-    drawPlotGrid(padTop, topPaneH);
     if (showMessage) {
       drawTrace(result.message, padTop, topPaneH, baseYMax, "#38bdf8", 2.0);
     }
@@ -414,7 +369,11 @@ export function TimeDomainChart({ result, params }: TimeDomainChartProps) {
       drawTrace(errArr, padTop, topPaneH, baseYMax, "#fb7185", 1.25, true, 0.9);
     }
 
-    drawPlotGrid(botPaneY, botPaneH);
+    const rfTitle = params.noiseEnabled
+      ? `PASSBAND RF CHANNEL · Modulated s(t) & AWGN r(t) (${params.channelSnrDb} dB)`
+      : "PASSBAND RF CHANNEL · Modulated s(t) (Ideal Noiseless)";
+    drawGrid(botPaneY, botPaneH, rfPeak, rfTitle, "V");
+
     if (showNoisyRf && params.noiseEnabled) {
       drawTrace(
         result.noisyModulated,
@@ -450,29 +409,28 @@ export function TimeDomainChart({ result, params }: TimeDomainChartProps) {
       );
     }
 
+    // Time axis labels matching the exact visible window [startTimeMs, startTimeMs + clampedWindowMs]
     const startTimeMs = (result.time[startOffset] ?? 0) * 1000;
     ctx.fillStyle = "#64748b";
     ctx.font = "11px ui-monospace, SFMono-Regular, Menlo, monospace";
+    ctx.textAlign = "center";
     ctx.textBaseline = "top";
-    for (let v = 0; v <= divisions; v++) {
-      const x = (v / divisions) * plotW;
-      const tLabel = (startTimeMs + (v / divisions) * clampedWindowMs).toFixed(
-        1
-      );
-      ctx.textAlign = v === 0 ? "left" : v === divisions ? "right" : "center";
+    for (let v = 0; v <= 8; v++) {
+      const x = padLeft + (v / 8) * plotW;
+      const tLabel = (startTimeMs + (v / 8) * clampedWindowMs).toFixed(1);
       ctx.fillText(`${tLabel}ms`, x, botPaneY + botPaneH + 6);
     }
 
-    if (hoverPlotX !== null && hoverPlotX >= 0 && hoverPlotX <= plotW) {
+    if (hoverX !== null && hoverX >= padLeft && hoverX <= padLeft + plotW) {
       ctx.save();
       ctx.strokeStyle = "rgba(148, 163, 184, 0.55)";
       ctx.lineWidth = 1;
       ctx.setLineDash([4, 4]);
       ctx.beginPath();
-      ctx.moveTo(hoverPlotX, padTop);
-      ctx.lineTo(hoverPlotX, padTop + topPaneH);
-      ctx.moveTo(hoverPlotX, botPaneY);
-      ctx.lineTo(hoverPlotX, botPaneY + botPaneH);
+      ctx.moveTo(hoverX, padTop);
+      ctx.lineTo(hoverX, padTop + topPaneH);
+      ctx.moveTo(hoverX, botPaneY);
+      ctx.lineTo(hoverX, botPaneY + botPaneH);
       ctx.stroke();
       ctx.restore();
     }
@@ -488,25 +446,12 @@ export function TimeDomainChart({ result, params }: TimeDomainChartProps) {
     showNoisyRf,
     showEnvelope,
     showError,
-    hoverPlotX,
+    hoverX,
     plotW,
-    topPaneH,
-    botPaneY,
-    botPaneH,
   ]);
 
-  const rfTitle = params.noiseEnabled
-    ? `PASSBAND RF CHANNEL · Modulated s(t) & AWGN r(t) (${params.channelSnrDb} dB)`
-    : "PASSBAND RF CHANNEL · Modulated s(t) (Ideal Noiseless)";
-
-  // Compute displayed start-end time range in ms for the scroller badge
-  const visibleSpanMs = isCanvasExpanded
-    ? (clampedWindowMs * (size.width - Y_AXIS_WIDTH)) / (plotW + PAD_RIGHT)
-    : clampedWindowMs;
-  const viewStartMs = isCanvasExpanded
-    ? clampedStartMs + activeFrac * Math.max(0, clampedWindowMs - visibleSpanMs)
-    : clampedStartMs;
-  const viewEndMs = Math.min(maxDurationMs, viewStartMs + visibleSpanMs);
+  const viewStartMs = (result.time[startOffset] ?? 0) * 1000;
+  const viewEndMs = Math.min(maxDurationMs, viewStartMs + clampedWindowMs);
 
   return (
     <div className="rounded-xl border border-slate-800 bg-[#0d131f] p-4 shadow-lg">
@@ -528,17 +473,10 @@ export function TimeDomainChart({ result, params }: TimeDomainChartProps) {
             <input
               type="range"
               min={1}
-              max={Math.max(5, Math.floor(maxDurationMs))}
+              max={Number(maxDurationMs.toFixed(1))}
               step={0.5}
               value={clampedWindowMs}
-              onChange={(e) => {
-                const next = Number(e.target.value);
-                setWindowMs(next);
-                if (next <= BASE_WINDOW_MS) {
-                  setScrollFrac(0);
-                  if (scrollRef.current) scrollRef.current.scrollLeft = 0;
-                }
-              }}
+              onChange={(e) => setWindowMs(Number(e.target.value))}
               className="dsp-slider w-28 sm:w-36"
               aria-label="Oscilloscope time window in milliseconds"
             />
@@ -602,56 +540,17 @@ export function TimeDomainChart({ result, params }: TimeDomainChartProps) {
         </span>
       </div>
 
-      {/* Scrollable Viewport with Sticky Left Y-Axis */}
       <div ref={containerRef} className="relative w-full">
-        <div
-          ref={scrollRef}
-          onScroll={handleContainerScroll}
-          className="no-scrollbar relative flex w-full overflow-x-auto rounded-t-lg bg-[#080d16]"
-        >
-          {/* Sticky Y-Axis Strip */}
-          <canvas
-            ref={yAxisCanvasRef}
-            style={{ width: Y_AXIS_WIDTH, height: size.height }}
-            className="sticky left-0 z-10 shrink-0 bg-[#080d16]"
-          />
-
-          {/* Scrollable Signal Plot Canvas + Sticky Pane Labels */}
-          <div
-            className="relative shrink-0"
-            style={{ width: plotW + PAD_RIGHT, height: size.height }}
-          >
-            <div className="pointer-events-none sticky left-14 z-10 h-full w-0">
-              <div
-                style={{ top: padTop - 17 }}
-                className="absolute left-1 whitespace-nowrap text-[11px] font-semibold text-slate-400"
-              >
-                BASEBAND CHANNEL · Message m(t) vs. Demodulated m̂(t)
-              </div>
-              <div
-                style={{ top: botPaneY - 17 }}
-                className="absolute left-1 whitespace-nowrap text-[11px] font-semibold text-slate-400"
-              >
-                {rfTitle}
-              </div>
-            </div>
-
-            <canvas
-              ref={plotCanvasRef}
-              style={{
-                width: plotW + PAD_RIGHT,
-                height: size.height,
-                touchAction: "none",
-              }}
-              className="absolute inset-0 block cursor-crosshair"
-              onPointerMove={(e) => {
-                const rect = e.currentTarget.getBoundingClientRect();
-                setHoverPlotX(e.clientX - rect.left);
-              }}
-              onPointerLeave={() => setHoverPlotX(null)}
-            />
-          </div>
-        </div>
+        <canvas
+          ref={canvasRef}
+          style={{ width: size.width, height: size.height, touchAction: "none" }}
+          className="block w-full cursor-crosshair rounded-t-lg"
+          onPointerMove={(e) => {
+            const rect = e.currentTarget.getBoundingClientRect();
+            setHoverX(e.clientX - rect.left);
+          }}
+          onPointerLeave={() => setHoverX(null)}
+        />
 
         {/* Classic Full-Width Horizontal Scroller with Left / Right Buttons & Proportional Thumb */}
         <div className="flex items-center gap-1 rounded-b-lg border-t border-slate-800 bg-[#090f1a] px-1.5 py-1.5 select-none">
@@ -673,7 +572,6 @@ export function TimeDomainChart({ result, params }: TimeDomainChartProps) {
             ref={trackRef}
             onPointerDown={(e) => {
               if (!canScroll || !trackRef.current) return;
-              // Clicking on the track (outside thumb) jumps thumb center to click position
               const rect = trackRef.current.getBoundingClientRect();
               const thumbW = Math.max(36, rect.width * thumbRatio);
               const usableW = Math.max(1, rect.width - thumbW);
