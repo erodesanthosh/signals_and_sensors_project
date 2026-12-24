@@ -144,12 +144,22 @@ export function TheoryPanel({ params, metrics, result }: TheoryPanelProps) {
           demodEq:
             "Coherent Quadrature Cancellation: LPF(2·r(t)·cos(2πfc t)) → recovers x(t)",
         };
-      case "fm":
+      case "fm": {
+        const emphTag =
+          params.fmEmphasis !== "none" ? ` + ${params.fmEmphasis} Pre/De-Emphasis` : "";
         return {
-          modName: "Frequency Modulation (FM)",
+          modName: `Frequency Modulation (FM${emphTag})`,
           modEq: `s(t) = ${params.Ac.toFixed(1)} · cos(2π·${params.fc}·t + 2π·${metrics.frequencyDeviationHz.toFixed(0)}·∫x_norm(τ)dτ)`,
-          demodEq: `Quadrature Discriminator: I/Q IF-LPF → (fs/2π)·Δφ[n] → Post-LPF → scaled by Am/Δf`,
+          demodEq:
+            params.fmDemodMethod === "pll"
+              ? `2nd-Order Complex DPLL: I/Q IF-LPF → Phase Error atan2 → PI NCO${
+                  params.fmEmphasis !== "none" ? ` → ${params.fmEmphasis} De-Emphasis` : ""
+                } → Am/Δf`
+              : `Quadrature Discriminator: I/Q IF-LPF → (fs/2π)·Δφ[n] → Post-LPF${
+                  params.fmEmphasis !== "none" ? ` → ${params.fmEmphasis} De-Emphasis` : ""
+                } → Am/Δf`,
         };
+      }
     }
   })();
 

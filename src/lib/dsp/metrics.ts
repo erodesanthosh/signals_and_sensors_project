@@ -1,16 +1,22 @@
 /**
  * DSP quality metrics, Nyquist validation, bandwidth estimation,
- * and modulation-index sweep analysis.
+ * modulation-index sweep analysis, and cross-mode comparison benchmarks.
  */
 
 import { demodulateSignal } from "./demodulator";
 import {
   generateMessageSignal,
-  getWaveformBandwidthFactor,
+  getEffectiveMessageBandwidthHz,
   modulateSignal,
 } from "./modulator";
 import { addAWGN } from "./noise";
-import type { DSPMetrics, DSPParams, SweepPoint } from "./types";
+import type {
+  DSPMetrics,
+  DSPParams,
+  LoadedAudioClip,
+  ModeBenchmarkRow,
+  SweepPoint,
+} from "./types";
 
 /**
  * Estimates occupied transmission bandwidth and returns its textbook formula.
@@ -19,8 +25,8 @@ export function estimateBandwidth(params: DSPParams): {
   bandwidthHz: number;
   formula: string;
 } {
-  const bwFactor = getWaveformBandwidthFactor(params);
-  const effectiveFm = params.fm * (params.waveform === "sine" ? 1 : bwFactor);
+  const effectiveFm = getEffectiveMessageBandwidthHz(params);
+  const isAudio = params.waveform === "audio";
 
   switch (params.modulationType) {
     case "am-dsb-fc":
@@ -29,7 +35,9 @@ export function estimateBandwidth(params: DSPParams): {
         formula:
           params.waveform === "sine"
             ? "BW = 2 · fm (USB + LSB)"
-            : `BW ≈ 2 · (${bwFactor}·fm) (Multi-harmonic AM)`,
+            : isAudio
+            ? "BW ≈ 2 · B_audio (Voice/Audio DSB)"
+            : "BW ≈ 2 · f_max (Multi-harmonic AM)",
       };
     case "am-dsb-sc":
       return {
@@ -37,7 +45,9 @@ export function estimateBandwidth(params: DSPParams): {
         formula:
           params.waveform === "sine"
             ? "BW = 2 · fm (Suppressed Carrier)"
-            : `BW ≈ 2 · (${bwFactor}·fm) (DSB-SC)`,
+            : isAudio
+            ? "BW ≈ 2 · B_audio (DSB-SC)"
+            : "BW ≈ 2 · f_max (DSB-SC)",
       };
     case "am-ssb":
       return {
@@ -45,13 +55,13 @@ export function estimateBandwidth(params: DSPParams): {
         formula:
           params.waveform === "sine"
             ? `BW = fm (${params.ssbSideband.toUpperCase()} only)`
-            : `BW ≈ ${bwFactor}·fm (${params.ssbSideband.toUpperCase()} only)`,
+            : `BW ≈ f_max (${params.ssbSideband.toUpperCase()} only)`,
       };
     case "fm": {
       const deltaF = params.fmBeta * params.fm;
       return {
         bandwidthHz: 2 * (deltaF + effectiveFm),
-        formula: "Carson's Rule: BW ≈ 2 · (Δf + fm)",
+        formula: "Carson's Rule: BW ≈ 2 · (Δf + f_msg)",
       };
     }
   }
@@ -83,7 +93,7 @@ export function evaluateNyquist(
 
 /**
  * Computes demodulated SNR (in dB), RMSE, and correlation between original message m(t)
- * and recovered output m_hat(t), trimming 6% from edges to exclude filter boundary effects.
+ * and recovered output m_hat(t), trimming 7% from edges to exclude filter/PLL lock transients.
  */
 export function computeRecoveryMetrics(
   reference: Float64Array,
@@ -94,7 +104,7 @@ export function computeRecoveryMetrics(
   correlation: number;
 } {
   const n = reference.length;
-  const trim = Math.floor(n * 0.06);
+  const trim = Math.floor(n * 0.07);
   const start = trim;
   const end = Math.max(start + 1, n - trim);
   const count = end - start;
@@ -194,15 +204,17 @@ export function computeAllMetrics(
 }
 
 /**
- * Runs a fast modulation-index sweep across 18 operating points to plot how
- * varying mu (AM) or beta (FM) affects Demodulated SNR and Bandwidth.
- * Uses N=2048 samples per sweep point for crisp sub-15ms UI responsiveness.
+ * Runs a fast modulation-index sweep across 14-15 operating points.
  */
-export function computeModulationIndexSweep(params: DSPParams): SweepPoint[] {
+export function computeModulationIndexSweep(
+  params: DSPParams,
+  audioClip?: LoadedAudioClip | null
+): SweepPoint[] {
   const sweepSamples = 2048;
   const { time, message, messageNorm } = generateMessageSignal(
     params,
-    sweepSamples
+    sweepSamples,
+    audioClip
   );
 
   const isFm = params.modulationType === "fm";
@@ -231,6 +243,130 @@ export function computeModulationIndexSweep(params: DSPParams): SweepPoint[] {
       demodSnrDb,
       bandwidthHz,
       isOverModulated: stepParams.modulationType === "am-dsb-fc" && idx > 1.0,
+    };
+  });
+}
+
+/**
+ * Evaluates all 7 AM & FM architectures side-by-side on the exact same
+ * message signal, carrier, sampling rate, and AWGN channel condition.
+ */
+export function computeModeComparisonBenchmark(
+  params: DSPParams,
+  audioClip?: LoadedAudioClip | null
+): ModeBenchmarkRow[] {
+  const benchSamples = 2048;
+  const { time, message, messageNorm } = generateMessageSignal(
+    params,
+    benchSamples,
+    audioClip
+  );
+
+  const candidates: {
+    id: string;
+    label: string;
+    demodulatorLabel: string;
+    patch: Partial<DSPParams>;
+    isActive: boolean;
+  }[] = [
+    {
+      id: "dsb-fc-env",
+      label: "AM DSB-FC",
+      demodulatorLabel: "Envelope Detector",
+      patch: { modulationType: "am-dsb-fc", amDemodMethod: "envelope" },
+      isActive:
+        params.modulationType === "am-dsb-fc" &&
+        params.amDemodMethod === "envelope",
+    },
+    {
+      id: "dsb-fc-coh",
+      label: "AM DSB-FC",
+      demodulatorLabel: "Coherent Sync.",
+      patch: { modulationType: "am-dsb-fc", amDemodMethod: "coherent" },
+      isActive:
+        params.modulationType === "am-dsb-fc" &&
+        params.amDemodMethod === "coherent",
+    },
+    {
+      id: "dsb-sc",
+      label: "AM DSB-SC",
+      demodulatorLabel: "Coherent Sync.",
+      patch: { modulationType: "am-dsb-sc", amDemodMethod: "coherent" },
+      isActive: params.modulationType === "am-dsb-sc",
+    },
+    {
+      id: "ssb-usb",
+      label: "AM SSB (USB)",
+      demodulatorLabel: "Hilbert + Coherent",
+      patch: {
+        modulationType: "am-ssb",
+        ssbSideband: "usb",
+        amDemodMethod: "coherent",
+      },
+      isActive:
+        params.modulationType === "am-ssb" && params.ssbSideband === "usb",
+    },
+    {
+      id: "ssb-lsb",
+      label: "AM SSB (LSB)",
+      demodulatorLabel: "Hilbert + Coherent",
+      patch: {
+        modulationType: "am-ssb",
+        ssbSideband: "lsb",
+        amDemodMethod: "coherent",
+      },
+      isActive:
+        params.modulationType === "am-ssb" && params.ssbSideband === "lsb",
+    },
+    {
+      id: "fm-quad",
+      label: `FM (β=${params.fmBeta.toFixed(1)})`,
+      demodulatorLabel:
+        params.fmEmphasis === "none"
+          ? "Quadrature Discrim."
+          : `Quadrature + ${params.fmEmphasis}`,
+      patch: { modulationType: "fm", fmDemodMethod: "quadrature" },
+      isActive:
+        params.modulationType === "fm" && params.fmDemodMethod === "quadrature",
+    },
+    {
+      id: "fm-pll",
+      label: `FM (β=${params.fmBeta.toFixed(1)})`,
+      demodulatorLabel:
+        params.fmEmphasis === "none"
+          ? "2nd-Order DPLL"
+          : `DPLL + ${params.fmEmphasis}`,
+      patch: { modulationType: "fm", fmDemodMethod: "pll" },
+      isActive:
+        params.modulationType === "fm" && params.fmDemodMethod === "pll",
+    },
+  ];
+
+  return candidates.map((c) => {
+    const p: DSPParams = { ...params, ...c.patch };
+    const { modulated } = modulateSignal(p, time, messageNorm);
+    const { noisySignal } = addAWGN(
+      modulated,
+      p.channelSnrDb,
+      p.noiseEnabled,
+      p.noiseSeed
+    );
+    const { demodulated } = demodulateSignal(p, time, noisySignal);
+    const { demodSnrDb, rmseVolts, correlation } = computeRecoveryMetrics(
+      message,
+      demodulated
+    );
+    const { bandwidthHz } = estimateBandwidth(p);
+
+    return {
+      id: c.id,
+      label: c.label,
+      demodulatorLabel: c.demodulatorLabel,
+      bandwidthHz,
+      demodSnrDb,
+      rmseVolts,
+      correlation,
+      isActive: c.isActive,
     };
   });
 }

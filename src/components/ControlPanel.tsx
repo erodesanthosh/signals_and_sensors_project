@@ -1,18 +1,27 @@
 "use client";
 
-import React from "react";
+import React, { useRef, useState } from "react";
 import {
   Activity,
   AlertTriangle,
   CheckCircle2,
+  FileAudio,
+  Lock,
+  Mic,
   Radio,
   Sliders,
+  Sparkles,
+  Upload,
   Waves,
 } from "lucide-react";
+import { audioBufferToMonoClip, createBuiltInAudioClip } from "@/lib/dsp/audio";
 import type {
   AMDemodMethod,
-  DSPParams,
   DSPMetrics,
+  DSPParams,
+  FMDemodMethod,
+  FMEmphasis,
+  LoadedAudioClip,
   MessageWaveform,
   ModulationType,
   SSBSideband,
@@ -21,7 +30,10 @@ import type {
 interface ControlPanelProps {
   params: DSPParams;
   metrics: DSPMetrics;
+  audioClip: LoadedAudioClip | null;
   onChange: (patch: Partial<DSPParams>) => void;
+  onAudioClipChange: (clip: LoadedAudioClip) => void;
+  onOpenAudioVault?: () => void;
 }
 
 const WAVEFORMS: { id: MessageWaveform; label: string }[] = [
@@ -29,21 +41,123 @@ const WAVEFORMS: { id: MessageWaveform; label: string }[] = [
   { id: "multi-tone", label: "Multi-tone" },
   { id: "square", label: "Square" },
   { id: "sawtooth", label: "Sawtooth" },
+  { id: "audio", label: "Audio File" },
 ];
 
 const MODULATIONS: { id: ModulationType; label: string; sub: string }[] = [
   { id: "am-dsb-fc", label: "AM · DSB-FC", sub: "Full Carrier" },
   { id: "am-dsb-sc", label: "AM · DSB-SC", sub: "Suppressed" },
   { id: "am-ssb", label: "AM · SSB", sub: "Hilbert" },
-  { id: "fm", label: "FM", sub: "Phase Int." },
+  { id: "fm", label: "FM", sub: "Phase / PLL" },
 ];
 
 const SAMPLE_RATES = [32000, 48000, 64000, 96000, 128000, 192000];
 
-export function ControlPanel({ params, metrics, onChange }: ControlPanelProps) {
+export function ControlPanel({
+  params,
+  metrics,
+  audioClip,
+  onChange,
+  onAudioClipChange,
+  onOpenAudioVault,
+}: ControlPanelProps) {
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [audioStatus, setAudioStatus] = useState<string | null>(null);
+  const [isRecording, setIsRecording] = useState(false);
+
   const isFm = params.modulationType === "fm";
   const isSsb = params.modulationType === "am-ssb";
   const isDsbFc = params.modulationType === "am-dsb-fc";
+  const isAudio = params.waveform === "audio";
+
+  const handleAudioFileUpload = async (
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setAudioStatus("Decoding audio...");
+
+    try {
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext })
+          .webkitAudioContext;
+      const ctx = new AudioCtx();
+      const arrayBuf = await file.arrayBuffer();
+      const decoded = await ctx.decodeAudioData(arrayBuf);
+      const clip = audioBufferToMonoClip(decoded, file.name);
+      await ctx.close();
+
+      onAudioClipChange(clip);
+      onChange({ waveform: "audio", audioOffsetSec: 0 });
+      setAudioStatus(null);
+    } catch {
+      setAudioStatus("Could not decode file. Try WAV, MP3, or OGG.");
+    } finally {
+      e.target.value = "";
+    }
+  };
+
+  const handleMicRecord = async () => {
+    if (isRecording) return;
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setAudioStatus(
+        typeof window !== "undefined" && !window.isSecureContext
+          ? "Live mic recording requires HTTPS or localhost (browsers block mic access on plain HTTP LAN URLs). Upload an audio file instead."
+          : "Microphone API unavailable in this browser context."
+      );
+      return;
+    }
+
+    try {
+      setIsRecording(true);
+      setAudioStatus("Recording 2s from microphone...");
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const recorder = new MediaRecorder(stream);
+      const chunks: BlobPart[] = [];
+
+      recorder.ondataavailable = (ev) => {
+        if (ev.data.size > 0) chunks.push(ev.data);
+      };
+
+      recorder.onstop = async () => {
+        stream.getTracks().forEach((t) => t.stop());
+        try {
+          const blob = new Blob(chunks, { type: recorder.mimeType });
+          const AudioCtx =
+            window.AudioContext ||
+            (window as unknown as { webkitAudioContext: typeof AudioContext })
+              .webkitAudioContext;
+          const ctx = new AudioCtx();
+          const decoded = await ctx.decodeAudioData(await blob.arrayBuffer());
+          const clip = audioBufferToMonoClip(decoded, "Mic Capture (2s)");
+          await ctx.close();
+          onAudioClipChange(clip);
+          onChange({ waveform: "audio", audioOffsetSec: 0 });
+          setAudioStatus(null);
+        } catch {
+          setAudioStatus("Failed to decode microphone recording.");
+        } finally {
+          setIsRecording(false);
+        }
+      };
+
+      recorder.start();
+      setTimeout(() => {
+        if (recorder.state !== "inactive") recorder.stop();
+      }, 2000);
+    } catch {
+      setIsRecording(false);
+      setAudioStatus("Microphone permission denied or unavailable.");
+    }
+  };
+
+  const handleLoadBuiltInSample = () => {
+    const clip = createBuiltInAudioClip(48000);
+    onAudioClipChange(clip);
+    onChange({ waveform: "audio", audioOffsetSec: 0 });
+    setAudioStatus(null);
+  };
 
   return (
     <aside className="space-y-4">
@@ -154,6 +268,66 @@ export function ControlPanel({ params, metrics, onChange }: ControlPanelProps) {
             </div>
           </div>
         )}
+
+        {/* FM Demodulator & Pre/De-Emphasis */}
+        {isFm && (
+          <div className="mt-3 space-y-2.5 rounded-lg border border-slate-800 bg-[#080d16] p-2.5">
+            <div>
+              <div className="mb-1.5 text-[11px] font-medium text-slate-400">
+                FM Demodulator Architecture
+              </div>
+              <div className="grid grid-cols-2 gap-1.5">
+                {(
+                  [
+                    ["quadrature", "Quadrature Disc."],
+                    ["pll", "2nd-Order PLL"],
+                  ] as [FMDemodMethod, string][]
+                ).map(([method, label]) => (
+                  <button
+                    key={method}
+                    type="button"
+                    onClick={() => onChange({ fmDemodMethod: method })}
+                    className={`rounded-md px-2 py-1.5 text-xs font-medium transition-colors ${
+                      params.fmDemodMethod === method
+                        ? "bg-emerald-500/20 text-emerald-300 ring-1 ring-emerald-500/50"
+                        : "bg-slate-900 text-slate-400 hover:text-slate-200"
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div>
+              <div className="mb-1.5 text-[11px] font-medium text-slate-400">
+                Broadcast Pre / De-Emphasis
+              </div>
+              <div className="grid grid-cols-3 gap-1.5">
+                {(
+                  [
+                    ["none", "Off"],
+                    ["50us", "50 µs"],
+                    ["75us", "75 µs"],
+                  ] as [FMEmphasis, string][]
+                ).map(([emph, label]) => (
+                  <button
+                    key={emph}
+                    type="button"
+                    onClick={() => onChange({ fmEmphasis: emph })}
+                    className={`rounded-md px-2 py-1 font-mono text-[11px] transition-colors ${
+                      params.fmEmphasis === emph
+                        ? "bg-sky-500/20 font-semibold text-sky-300 ring-1 ring-sky-500/50"
+                        : "bg-slate-900 text-slate-400 hover:text-slate-200"
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+        )}
       </section>
 
       {/* 2. Modulation Index Control */}
@@ -219,12 +393,15 @@ export function ControlPanel({ params, metrics, onChange }: ControlPanelProps) {
 
         {metrics.isOverModulated && (
           <p className="mt-2.5 rounded-lg border border-rose-500/30 bg-rose-950/30 px-2.5 py-2 text-[11px] leading-relaxed text-rose-200">
-            <strong>Over-modulation detected:</strong> μ = {params.amIndex.toFixed(2)} &gt; 1.0 causes carrier phase reversals. Envelope detection clips negative peaks; switch to <em>Coherent Sync</em> to compare ideal recovery.
+            <strong>Over-modulation detected:</strong> μ ={" "}
+            {params.amIndex.toFixed(2)} &gt; 1.0 causes carrier phase reversals.
+            Envelope detection clips negative peaks; switch to{" "}
+            <em>Coherent Sync</em> to compare ideal recovery.
           </p>
         )}
       </section>
 
-      {/* 3. Message Signal Generator */}
+      {/* 3. Message Signal Generator + Audio File Upload */}
       <section className="rounded-xl border border-slate-800 bg-[#0d131f] p-4 shadow-lg">
         <div className="mb-3 flex items-center gap-2">
           <Waves className="h-4 w-4 text-sky-400" />
@@ -233,12 +410,17 @@ export function ControlPanel({ params, metrics, onChange }: ControlPanelProps) {
           </h2>
         </div>
 
-        <div className="mb-3 grid grid-cols-2 gap-1.5 sm:grid-cols-4 lg:grid-cols-2">
+        <div className="mb-3 grid grid-cols-2 gap-1.5 sm:grid-cols-3 lg:grid-cols-2">
           {WAVEFORMS.map((wf) => (
             <button
               key={wf.id}
               type="button"
-              onClick={() => onChange({ waveform: wf.id })}
+              onClick={() => {
+                if (wf.id === "audio" && !audioClip) {
+                  onAudioClipChange(createBuiltInAudioClip(48000));
+                }
+                onChange({ waveform: wf.id });
+              }}
               className={`rounded-md border px-2 py-1.5 text-xs font-medium transition-colors ${
                 params.waveform === wf.id
                   ? "border-sky-500/70 bg-sky-500/15 text-sky-200"
@@ -250,17 +432,121 @@ export function ControlPanel({ params, metrics, onChange }: ControlPanelProps) {
           ))}
         </div>
 
+        {isAudio && (
+          <div className="mb-3 space-y-2.5 rounded-lg border border-sky-500/30 bg-[#080d16] p-2.5">
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="audio/*,.wav,.mp3,.ogg,.m4a"
+              onChange={handleAudioFileUpload}
+              className="hidden"
+            />
+
+            <div className="grid grid-cols-2 gap-1.5">
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                className="inline-flex items-center justify-center gap-1.5 rounded-md border border-sky-500/50 bg-sky-500/15 px-2 py-1.5 text-[11px] font-semibold text-sky-200 transition-colors hover:bg-sky-500/25"
+              >
+                <Upload className="h-3.5 w-3.5" />
+                Upload Audio
+              </button>
+              <button
+                type="button"
+                disabled={isRecording}
+                onClick={handleMicRecord}
+                className={`inline-flex items-center justify-center gap-1.5 rounded-md border px-2 py-1.5 text-[11px] font-semibold transition-colors ${
+                  isRecording
+                    ? "border-rose-500/60 bg-rose-500/20 text-rose-200"
+                    : "border-slate-700 bg-slate-900 text-slate-200 hover:border-slate-600"
+                }`}
+              >
+                <Mic className="h-3.5 w-3.5 text-rose-400" />
+                {isRecording ? "Recording..." : "Record 2s"}
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={handleLoadBuiltInSample}
+              className="inline-flex w-full items-center justify-center gap-1.5 rounded-md border border-slate-800 bg-slate-900/70 px-2 py-1 text-[11px] text-slate-300 transition-colors hover:border-slate-700 hover:text-white"
+            >
+              <Sparkles className="h-3 w-3 text-amber-400" />
+              Load Built-in Harmonic Speech Clip
+            </button>
+
+            {audioClip && (
+              <div className="space-y-2 border-t border-slate-800 pt-2">
+                <div className="flex items-start gap-1.5 text-[11px] text-slate-300">
+                  <FileAudio className="mt-0.5 h-3.5 w-3.5 shrink-0 text-sky-400" />
+                  <div className="min-w-0">
+                    <div className="truncate font-medium text-slate-100">
+                      {audioClip.name}
+                    </div>
+                    <div className="font-mono text-[10px] text-slate-400">
+                      {audioClip.durationSec.toFixed(2)}s ·{" "}
+                      {(audioClip.originalSampleRate / 1000).toFixed(1)} kHz
+                    </div>
+                  </div>
+                </div>
+
+                {audioClip.durationSec > 0.1 && (
+                  <SliderNumericField
+                    label="Clip Start Offset"
+                    value={params.audioOffsetSec}
+                    min={0}
+                    max={Math.max(0.05, Number((audioClip.durationSec - 0.08).toFixed(2)))}
+                    step={0.02}
+                    unit="s"
+                    decimals={2}
+                    onChange={(val) => onChange({ audioOffsetSec: val })}
+                  />
+                )}
+              </div>
+            )}
+
+            {audioStatus && (
+              <div className="text-[11px] text-amber-300">{audioStatus}</div>
+            )}
+
+            {onOpenAudioVault && (
+              <button
+                type="button"
+                onClick={onOpenAudioVault}
+                className="inline-flex w-full items-center justify-center gap-1.5 rounded-md border border-violet-500/40 bg-violet-500/15 px-2.5 py-1.5 text-[11px] font-semibold text-violet-200 transition-colors hover:bg-violet-500/25"
+              >
+                <Lock className="h-3.5 w-3.5 text-violet-300" />
+                Encrypt / Decrypt Full WAV &amp; Key →
+              </button>
+            )}
+          </div>
+        )}
+
         <div className="space-y-3">
-          <SliderNumericField
-            label="Message Freq (fm)"
-            value={params.fm}
-            min={100}
-            max={2000}
-            step={25}
-            unit="Hz"
-            decimals={0}
-            onChange={(val) => onChange({ fm: val })}
-          />
+          {!isAudio && (
+            <SliderNumericField
+              label="Message Freq (fm)"
+              value={params.fm}
+              min={100}
+              max={2000}
+              step={25}
+              unit="Hz"
+              decimals={0}
+              onChange={(val) => onChange({ fm: val })}
+            />
+          )}
+          {isAudio && isFm && (
+            <SliderNumericField
+              label="FM Ref Freq (fm)"
+              value={params.fm}
+              min={200}
+              max={2000}
+              step={50}
+              unit="Hz"
+              decimals={0}
+              onChange={(val) => onChange({ fm: val })}
+            />
+          )}
           <SliderNumericField
             label="Message Amp (Am)"
             value={params.Am}
@@ -385,7 +671,11 @@ export function ControlPanel({ params, metrics, onChange }: ControlPanelProps) {
           </button>
         </div>
 
-        <div className={params.noiseEnabled ? "" : "pointer-events-none opacity-45"}>
+        <div
+          className={
+            params.noiseEnabled ? "" : "pointer-events-none opacity-45"
+          }
+        >
           <SliderNumericField
             label="Target Channel SNR"
             value={params.channelSnrDb}

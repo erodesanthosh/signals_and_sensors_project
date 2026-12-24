@@ -285,10 +285,10 @@ export function SweepChart({
       <div ref={containerRef} className="relative w-full">
         <canvas
           ref={canvasRef}
-          style={{ width: size.width, height: size.height }}
+          style={{ width: size.width, height: size.height, touchAction: "none" }}
           className="block w-full cursor-pointer rounded-lg"
-          onMouseMove={handleMouseMove}
-          onMouseLeave={() => setHoverIdx(null)}
+          onPointerMove={handleMouseMove}
+          onPointerLeave={() => setHoverIdx(null)}
           onClick={() => {
             if (hoveredPoint && onSelectIndex) {
               onSelectIndex(hoveredPoint.index);

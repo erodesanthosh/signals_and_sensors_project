@@ -102,10 +102,16 @@ export function MetricsBar({ params, metrics }: MetricsBarProps) {
         </div>
         <div className="mt-1.5 font-mono text-[11px] text-slate-400">
           {isFm
-            ? `Δf = ${metrics.frequencyDeviationHz.toFixed(0)} Hz · kf = ${metrics.kfHzPerVolt.toFixed(0)} Hz/V`
+            ? `Δf = ${metrics.frequencyDeviationHz.toFixed(0)} Hz · ${
+                params.fmDemodMethod === "pll" ? "PLL" : "Quadrature"
+              }${params.fmEmphasis !== "none" ? ` · ${params.fmEmphasis}` : ""}`
             : params.modulationType === "am-ssb"
             ? `Hilbert ${params.ssbSideband.toUpperCase()} · Coherent`
-            : `Demod: ${params.amDemodMethod === "envelope" ? "Envelope Det." : "Coherent Sync."}`}
+            : `Demod: ${
+                params.amDemodMethod === "envelope"
+                  ? "Envelope Det."
+                  : "Coherent Sync."
+              }`}
         </div>
       </div>
 
@@ -122,7 +128,11 @@ export function MetricsBar({ params, metrics }: MetricsBarProps) {
           <span className="text-xs font-normal text-slate-400">fc</span>
         </div>
         <div className="mt-1.5 flex items-center justify-between font-mono text-[11px] text-slate-400">
-          <span>fm = {params.fm} Hz</span>
+          <span>
+            {params.waveform === "audio"
+              ? "Audio (~3.8k)"
+              : `fm = ${params.fm} Hz`}
+          </span>
           <span
             className={
               metrics.nyquistStatus === "ok"

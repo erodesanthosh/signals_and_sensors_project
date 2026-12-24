@@ -498,13 +498,13 @@ export function SpectrumChart({ result, params }: SpectrumChartProps) {
       <div ref={containerRef} className="relative w-full">
         <canvas
           ref={canvasRef}
-          style={{ width: size.width, height: size.height }}
+          style={{ width: size.width, height: size.height, touchAction: "none" }}
           className="block w-full cursor-crosshair rounded-lg"
-          onMouseMove={(e) => {
+          onPointerMove={(e) => {
             const rect = e.currentTarget.getBoundingClientRect();
             setHoverX(e.clientX - rect.left);
           }}
-          onMouseLeave={() => setHoverX(null)}
+          onPointerLeave={() => setHoverX(null)}
         />
 
         <div className="mt-2 flex min-h-[26px] flex-wrap items-center gap-x-4 gap-y-1 rounded-md border border-slate-800/80 bg-[#080d16] px-3 py-1 font-mono text-[11px] text-slate-300">

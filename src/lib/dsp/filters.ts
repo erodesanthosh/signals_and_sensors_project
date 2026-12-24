@@ -1,8 +1,9 @@
 /**
- * Discrete-time IIR Butterworth filters and signal conditioning helpers.
- * Uses zero-phase forward-backward filtering (filtfilt) so demodulated waveforms
- * experience zero group-delay phase shift when compared against the original message.
+ * Discrete-time IIR Butterworth filters, broadcast FM pre-emphasis/de-emphasis
+ * networks, and DC conditioning helpers.
  */
+
+import type { FMEmphasis } from "./types";
 
 interface BiquadCoeffs {
   b0: number;
@@ -21,7 +22,6 @@ function designButterworthBiquad(
   fs: number,
   qFactor: number
 ): BiquadCoeffs {
-  // Clamp cutoff strictly inside (0, 0.48 * fs) for numerical stability
   const safeCutoff = Math.max(10, Math.min(cutoffHz, fs * 0.46));
   const omega = (2 * Math.PI * safeCutoff) / fs;
   const sn = Math.sin(omega);
@@ -30,9 +30,9 @@ function designButterworthBiquad(
 
   const a0 = 1 + alpha;
   return {
-    b0: ((1 - cs) / 2) / a0,
+    b0: (1 - cs) / 2 / a0,
     b1: (1 - cs) / a0,
-    b2: ((1 - cs) / 2) / a0,
+    b2: (1 - cs) / 2 / a0,
     a1: (-2 * cs) / a0,
     a2: (1 - alpha) / a0,
   };
@@ -47,7 +47,6 @@ function applyBiquadForward(
 ): Float64Array {
   const n = input.length;
   const output = new Float64Array(n);
-  // Pre-seed state with initial sample to minimize turn-on transient
   const x0 = n > 0 ? input[0] : 0;
   let z1 = x0 * (c.b1 - c.a1 * c.b0);
   let z2 = x0 * (c.b2 - c.a2 * c.b0);
@@ -62,9 +61,6 @@ function applyBiquadForward(
   return output;
 }
 
-/**
- * Reverses a Float64Array into a new array.
- */
 function reverseArray(arr: Float64Array): Float64Array {
   const n = arr.length;
   const out = new Float64Array(n);
@@ -91,8 +87,91 @@ export function zeroPhaseLowPassFilter(
 }
 
 /**
+ * Computes exact bilinear-transform 1st-order shelf coefficients for FM
+ * pre-emphasis: H_pre(s) = (1 + s * tau1) / (1 + s * tau2),
+ * where tau1 is 50us (EU/India) or 75us (US) and tau2 sets the high-freq shelf pole.
+ */
+function getEmphasisTimeConstants(
+  emphasis: Exclude<FMEmphasis, "none">,
+  fs: number
+): { tau1: number; tau2: number } {
+  const tau1 = emphasis === "50us" ? 50e-6 : 75e-6;
+  // Upper shelf corner at min(15 kHz, 0.35 * fs)
+  const fUpper = Math.min(15000, fs * 0.35);
+  const tau2 = 1 / (2 * Math.PI * fUpper);
+  return { tau1, tau2 };
+}
+
+/**
+ * Applies causal 1st-order FM pre-emphasis filter H_pre(z) via bilinear transform.
+ * High frequencies above 1/(2*pi*tau1) are boosted prior to FM modulation.
+ */
+export function applyPreEmphasis(
+  signal: Float64Array,
+  emphasis: FMEmphasis,
+  fs: number
+): Float64Array {
+  if (emphasis === "none") return new Float64Array(signal);
+
+  const { tau1, tau2 } = getEmphasisTimeConstants(emphasis, fs);
+  const k = 2 * fs;
+  const a0 = 1 + k * tau2;
+  const b0 = (1 + k * tau1) / a0;
+  const b1 = (1 - k * tau1) / a0;
+  const a1 = (1 - k * tau2) / a0;
+
+  const n = signal.length;
+  const out = new Float64Array(n);
+  let prevX = n > 0 ? signal[0] : 0;
+  let prevY = prevX;
+
+  for (let i = 0; i < n; i++) {
+    const x = signal[i];
+    const y = b0 * x + b1 * prevX - a1 * prevY;
+    out[i] = y;
+    prevX = x;
+    prevY = y;
+  }
+  return out;
+}
+
+/**
+ * Applies the exact inverse 1st-order FM de-emphasis filter H_de(z) = 1 / H_pre(z)
+ * after FM demodulation, restoring flat baseband response while attenuating
+ * high-frequency parabolic FM noise.
+ */
+export function applyDeEmphasis(
+  signal: Float64Array,
+  emphasis: FMEmphasis,
+  fs: number
+): Float64Array {
+  if (emphasis === "none") return new Float64Array(signal);
+
+  const { tau1, tau2 } = getEmphasisTimeConstants(emphasis, fs);
+  const k = 2 * fs;
+  // Swap tau1 and tau2 for exact algebraic inverse of H_pre(z)
+  const a0 = 1 + k * tau1;
+  const b0 = (1 + k * tau2) / a0;
+  const b1 = (1 - k * tau2) / a0;
+  const a1 = (1 - k * tau1) / a0;
+
+  const n = signal.length;
+  const out = new Float64Array(n);
+  let prevX = n > 0 ? signal[0] : 0;
+  let prevY = prevX;
+
+  for (let i = 0; i < n; i++) {
+    const x = signal[i];
+    const y = b0 * x + b1 * prevX - a1 * prevY;
+    out[i] = y;
+    prevX = x;
+    prevY = y;
+  }
+  return out;
+}
+
+/**
  * Removes the DC component (mean value) from a signal.
- * Optionally ignores edge samples when estimating the steady-state mean.
  */
 export function removeDC(
   signal: Float64Array,

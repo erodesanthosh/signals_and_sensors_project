@@ -15,29 +15,37 @@ SignalProcessingProject/
 ├── src/
 │   ├── app/
 │   │   ├── globals.css          # Dark-mode CSS variables (#06090f), custom range sliders, scrollbars
+│   │   ├── icon.svg             # App icon for browser tabs and Android/iOS PWA install
 │   │   ├── layout.tsx           # Root App Router layout forcing dark colorScheme (no white flash)
+│   │   ├── manifest.ts          # PWA Web App Manifest for Android/iOS home-screen installability
 │   │   └── page.tsx             # Entry route rendering <DSPWorkbench />
 │   ├── components/
+│   │   ├── BenchmarkTable.tsx   # Side-by-side 7-architecture comparison benchmark table
 │   │   ├── DSPWorkbench.tsx     # Main state orchestrator, SP22 header, presets bar, chart tabs
-│   │   ├── ControlPanel.tsx     # Interactive controls (modulation, waveform, carrier/fs, index, AWGN)
+│   │   ├── ControlPanel.tsx     # Interactive controls (modulation, audio upload/mic, carrier/fs, index, AWGN)
 │   │   ├── MetricsBar.tsx       # 4 KPI cards (Demod SNR, Bandwidth, Index/Deviation, Freq/Nyquist)
 │   │   ├── TheoryPanel.tsx      # Dynamic equations display, Web Audio playback, CSV export
 │   │   └── charts/
-│   │       ├── TimeDomainChart.tsx  # Dual-pane HiDPI Canvas oscilloscope (Baseband + RF)
+│   │       ├── TimeDomainChart.tsx  # Dual-pane HiDPI Canvas oscilloscope (touch + pointer scrubbing)
 │   │       ├── SpectrumChart.tsx    # HiDPI Canvas FFT analyzer (dB/Linear, fc/USB/LSB markers)
 │   │       └── SweepChart.tsx       # Parametric sweep (mu/beta vs Demod SNR & Bandwidth)
 │   └── lib/
 │       └── dsp/
+│           ├── audio.ts         # Audio clip mono mixdown, linear resampling, built-in test clip
 │           ├── types.ts         # TypeScript interfaces for DSPParams, DSPResult, DSPMetrics, SweepPoint
 │           ├── fft.ts           # Radix-2 Cooley-Tukey FFT/IFFT, Hann window, Spectrum, Hilbert transform
-│           ├── filters.ts       # Zero-phase 4th-order Butterworth LPF (filtfilt) & DC removal
+│           ├── filters.ts       # Zero-phase Butterworth LPF (filtfilt), 50/75us FM emphasis, DC removal
 │           ├── noise.ts         # Deterministic Mulberry32 PRNG + Box-Muller AWGN channel
-│           ├── modulator.ts     # Message synthesis + DSB-FC, DSB-SC, SSB, FM modulators
-│           ├── demodulator.ts   # AM Envelope, AM Coherent, and FM Quadrature Discriminator
-│           ├── metrics.ts       # Demodulated SNR, Bandwidth, Nyquist check, Modulation Index sweep
+│           ├── modulator.ts     # Message/audio synthesis + DSB-FC, DSB-SC, SSB, FM modulators
+│           ├── demodulator.ts   # AM Envelope/Coherent, FM Quadrature & 2nd-order DPLL demodulators
+│           ├── metrics.ts       # Demodulated SNR, Bandwidth, Nyquist check, Index sweep, Benchmark
 │           └── engine.ts        # Top-level runDSPPipeline(), DEFAULT_PARAMS, DEMO_PRESETS
+├── tests/
+│   ├── dsp.test.mjs             # Automated Node unit tests (Hilbert, Emphasis, Presets, DPLL + Audio)
+│   └── run-tests.mjs            # Self-contained TypeScript compile + test runner (`npm test`)
 └── docs/
     ├── SP22_MidTerm_Report.md
+    ├── SP22_MidTerm_Report.pdf
     ├── SP22_Complete_Technical_Explanation.md
     └── SP22_Video_Demo_Script.md
 ```

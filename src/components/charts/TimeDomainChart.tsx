@@ -453,13 +453,13 @@ export function TimeDomainChart({ result, params }: TimeDomainChartProps) {
       <div ref={containerRef} className="relative w-full">
         <canvas
           ref={canvasRef}
-          style={{ width: size.width, height: size.height }}
+          style={{ width: size.width, height: size.height, touchAction: "none" }}
           className="block w-full cursor-crosshair rounded-lg"
-          onMouseMove={(e) => {
+          onPointerMove={(e) => {
             const rect = e.currentTarget.getBoundingClientRect();
             setHoverX(e.clientX - rect.left);
           }}
-          onMouseLeave={() => setHoverX(null)}
+          onPointerLeave={() => setHoverX(null)}
         />
 
         {/* Live crosshair readout bar */}

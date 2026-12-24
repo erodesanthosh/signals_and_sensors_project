@@ -8,13 +8,15 @@ import { computeSingleSidedSpectrum } from "./fft";
 import { computeAllMetrics } from "./metrics";
 import { generateMessageSignal, modulateSignal } from "./modulator";
 import { addAWGN } from "./noise";
-import type { DemoPreset, DSPParams, DSPResult } from "./types";
+import type {
+  DemoPreset,
+  DSPParams,
+  DSPResult,
+  LoadedAudioClip,
+} from "./types";
 
-/**
- * 4096 samples at fs = 96 kHz gives ~42.67 ms window (21+ cycles at 500 Hz)
- * and 23.4 Hz FFT bin resolution with sub-10ms execution in the browser.
- */
 export const DEFAULT_SAMPLE_COUNT = 4096;
+export const AUDIO_SAMPLE_COUNT = 8192;
 
 export const DEFAULT_PARAMS: DSPParams = {
   waveform: "sine",
@@ -28,9 +30,12 @@ export const DEFAULT_PARAMS: DSPParams = {
   amIndex: 0.5,
   amDemodMethod: "envelope",
   fmBeta: 2.5,
+  fmDemodMethod: "quadrature",
+  fmEmphasis: "none",
   noiseEnabled: true,
   channelSnrDb: 28,
   noiseSeed: 252100084,
+  audioOffsetSec: 0,
 };
 
 export const DEMO_PRESETS: DemoPreset[] = [
@@ -38,7 +43,8 @@ export const DEMO_PRESETS: DemoPreset[] = [
     id: "am-under",
     label: "Under-modulated AM (m=0.5)",
     shortTag: "DSB-FC · m=0.5",
-    description: "Clean envelope tracking with zero distortion and 33% modulation efficiency.",
+    description:
+      "Clean envelope tracking with zero distortion and 33% modulation efficiency.",
     params: {
       modulationType: "am-dsb-fc",
       amDemodMethod: "envelope",
@@ -57,7 +63,8 @@ export const DEMO_PRESETS: DemoPreset[] = [
     id: "am-over",
     label: "Over-modulated AM (m=1.5)",
     shortTag: "DSB-FC · m=1.5",
-    description: "Demonstrates phase reversal & envelope folding distortion in non-coherent detection.",
+    description:
+      "Demonstrates phase reversal & envelope folding distortion in non-coherent detection.",
     params: {
       modulationType: "am-dsb-fc",
       amDemodMethod: "envelope",
@@ -76,7 +83,8 @@ export const DEMO_PRESETS: DemoPreset[] = [
     id: "am-dsb-sc",
     label: "DSB-SC Coherent",
     shortTag: "DSB-SC · Multi-tone",
-    description: "Suppressed-carrier two-tone test recovered via synchronous local oscillator.",
+    description:
+      "Suppressed-carrier two-tone test recovered via synchronous local oscillator.",
     params: {
       modulationType: "am-dsb-sc",
       amDemodMethod: "coherent",
@@ -95,7 +103,8 @@ export const DEMO_PRESETS: DemoPreset[] = [
     id: "am-ssb",
     label: "SSB-USB (Hilbert)",
     shortTag: "SSB · USB",
-    description: "Single Sideband via FFT Hilbert transform isolating fc + fm with 50% bandwidth.",
+    description:
+      "Single Sideband via FFT Hilbert transform isolating fc + fm with 50% bandwidth.",
     params: {
       modulationType: "am-ssb",
       ssbSideband: "usb",
@@ -115,9 +124,12 @@ export const DEMO_PRESETS: DemoPreset[] = [
     id: "fm-narrow",
     label: "Narrowband FM (β=0.5)",
     shortTag: "NBFM · β=0.5",
-    description: "Low-deviation FM (Δf = 250 Hz) with compact spectrum similar to AM.",
+    description:
+      "Low-deviation FM (Δf = 250 Hz) with compact spectrum similar to AM.",
     params: {
       modulationType: "fm",
+      fmDemodMethod: "quadrature",
+      fmEmphasis: "none",
       waveform: "sine",
       fm: 500,
       Am: 1.0,
@@ -133,9 +145,12 @@ export const DEMO_PRESETS: DemoPreset[] = [
     id: "fm-wide",
     label: "Wideband FM (β=5.0)",
     shortTag: "WBFM · β=5.0",
-    description: "High-deviation FM (Δf = 2.5 kHz) showing Bessel sidebands & FM noise-immunity gain.",
+    description:
+      "High-deviation FM (Δf = 2.5 kHz) showing Bessel sidebands & FM noise-immunity gain.",
     params: {
       modulationType: "fm",
+      fmDemodMethod: "quadrature",
+      fmEmphasis: "none",
       waveform: "sine",
       fm: 500,
       Am: 1.0,
@@ -150,21 +165,21 @@ export const DEMO_PRESETS: DemoPreset[] = [
 ];
 
 /**
- * Executes the complete discrete-time simulation pipeline:
- * 1. Message Generation
- * 2. Modulation (DSB-FC, DSB-SC, SSB-Hilbert, or FM)
- * 3. AWGN Channel Injection
- * 4. Demodulation (Envelope / Coherent / FM Discriminator)
- * 5. Single-Sided FFT Spectrum Analysis
- * 6. Performance Metrics & Nyquist Checks
+ * Executes the complete discrete-time simulation pipeline.
  */
 export function runDSPPipeline(
   params: DSPParams,
-  sampleCount = DEFAULT_SAMPLE_COUNT
+  sampleCount?: number,
+  audioClip?: LoadedAudioClip | null
 ): DSPResult {
+  const n =
+    sampleCount ??
+    (params.waveform === "audio" ? AUDIO_SAMPLE_COUNT : DEFAULT_SAMPLE_COUNT);
+
   const { time, message, messageNorm } = generateMessageSignal(
     params,
-    sampleCount
+    n,
+    audioClip
   );
 
   const { carrier, modulated, auxiliaryIdeal } = modulateSignal(
@@ -199,7 +214,7 @@ export function runDSPPipeline(
   );
 
   return {
-    sampleCount,
+    sampleCount: n,
     time,
     message,
     messageNorm,

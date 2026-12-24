@@ -1,15 +1,35 @@
 /**
- * Core DSP configuration types, modulation modes, metrics, and presets
- * for Project SP22: AM and FM Modulation-Demodulation Workbench.
+ * Core DSP configuration types, modulation modes, metrics, audio buffers,
+ * benchmarks, and presets for Project SP22: AM and FM Modulation-Demodulation Workbench.
  */
 
-export type MessageWaveform = "sine" | "multi-tone" | "square" | "sawtooth";
+export type MessageWaveform =
+  | "sine"
+  | "multi-tone"
+  | "square"
+  | "sawtooth"
+  | "audio";
 
 export type ModulationType = "am-dsb-fc" | "am-dsb-sc" | "am-ssb" | "fm";
 
 export type SSBSideband = "usb" | "lsb";
 
 export type AMDemodMethod = "envelope" | "coherent";
+
+export type FMDemodMethod = "quadrature" | "pll";
+
+export type FMEmphasis = "none" | "50us" | "75us";
+
+export interface LoadedAudioClip {
+  /** Original file or recording label */
+  name: string;
+  /** Original sample rate of decoded audio */
+  originalSampleRate: number;
+  /** Mono Float32 PCM samples normalized to [-1, 1] */
+  samples: Float32Array;
+  /** Duration in seconds */
+  durationSec: number;
+}
 
 export interface DSPParams {
   /** Message waveform shape */
@@ -34,12 +54,18 @@ export interface DSPParams {
   amDemodMethod: AMDemodMethod;
   /** FM modulation index beta (0.1 to 10.0) */
   fmBeta: number;
+  /** FM demodulation architecture */
+  fmDemodMethod: FMDemodMethod;
+  /** Broadcast FM pre-emphasis / de-emphasis time constant */
+  fmEmphasis: FMEmphasis;
   /** Whether AWGN channel noise is active */
   noiseEnabled: boolean;
   /** Target channel SNR in dB (-5 to 45 dB) */
   channelSnrDb: number;
   /** Deterministic noise seed so slider tweaks remain smooth */
   noiseSeed: number;
+  /** Start offset in seconds when waveform === "audio" */
+  audioOffsetSec: number;
 }
 
 export interface DSPMetrics {
@@ -124,6 +150,17 @@ export interface SweepPoint {
   bandwidthHz: number;
   /** Whether over-modulation occurs (DSB-FC & mu > 1) */
   isOverModulated: boolean;
+}
+
+export interface ModeBenchmarkRow {
+  id: string;
+  label: string;
+  demodulatorLabel: string;
+  bandwidthHz: number;
+  demodSnrDb: number;
+  rmseVolts: number;
+  correlation: number;
+  isActive: boolean;
 }
 
 export interface DemoPreset {
