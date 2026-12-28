@@ -37,7 +37,9 @@ export function TimeDomainChart({ result, params }: TimeDomainChartProps) {
   const stepScrollRef = useRef<(direction: -1 | 1) => void>(() => {});
 
   const maxDurationMs = (result.sampleCount / params.fs) * 1000;
+  const maxWindowMs = Number(maxDurationMs.toFixed(1));
   const [windowMs, setWindowMs] = useState<number>(8);
+  const [windowInputDraft, setWindowInputDraft] = useState<string | null>(null);
   const [windowStartMs, setWindowStartMs] = useState<number>(2);
   const [showMessage, setShowMessage] = useState(true);
   const [showDemod, setShowDemod] = useState(true);
@@ -473,23 +475,77 @@ export function TimeDomainChart({ result, params }: TimeDomainChartProps) {
             <input
               type="range"
               min={1}
-              max={Number(maxDurationMs.toFixed(1))}
+              max={maxWindowMs}
               step={maxDurationMs > 300 ? 10 : maxDurationMs > 100 ? 2 : 0.5}
               value={clampedWindowMs}
-              onChange={(e) => setWindowMs(Number(e.target.value))}
+              onChange={(e) => {
+                setWindowInputDraft(null);
+                setWindowMs(Number(e.target.value));
+              }}
               className="dsp-slider w-28 sm:w-36"
               aria-label="Oscilloscope time window in milliseconds"
             />
-            <span className="w-16 text-right font-mono text-xs text-sky-300">
-              {clampedWindowMs >= 1000
-                ? `${(clampedWindowMs / 1000).toFixed(2)} s`
-                : `${clampedWindowMs.toFixed(1)} ms`}
-            </span>
+            <div className="flex items-center font-mono text-xs text-sky-300">
+              <input
+                type="number"
+                min={1}
+                max={maxWindowMs}
+                step={0.5}
+                value={windowInputDraft ?? clampedWindowMs.toFixed(1)}
+                onFocus={() => setWindowInputDraft(clampedWindowMs.toFixed(1))}
+                onChange={(e) => {
+                  const raw = e.target.value;
+                  if (raw === "") {
+                    setWindowInputDraft("");
+                    return;
+                  }
+                  // Limit to at most 1 digit after decimal point
+                  const dotIdx = raw.indexOf(".");
+                  const trimmed =
+                    dotIdx !== -1 ? raw.slice(0, dotIdx + 2) : raw;
+                  const parsed = Number(trimmed);
+                  if (Number.isNaN(parsed) || parsed < 0) return;
+
+                  if (parsed > maxWindowMs) {
+                    setWindowInputDraft(maxWindowMs.toFixed(1));
+                    setWindowMs(maxWindowMs);
+                    return;
+                  }
+
+                  setWindowInputDraft(trimmed);
+                  if (parsed >= 1) {
+                    setWindowMs(Number(parsed.toFixed(1)));
+                  }
+                }}
+                onBlur={() => {
+                  if (windowInputDraft !== null) {
+                    const parsed = Number(windowInputDraft);
+                    if (!Number.isNaN(parsed)) {
+                      const finalVal = Math.min(
+                        maxWindowMs,
+                        Math.max(1, Number(parsed.toFixed(1)))
+                      );
+                      setWindowMs(finalVal);
+                    }
+                    setWindowInputDraft(null);
+                  }
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.currentTarget.blur();
+                  }
+                }}
+                aria-label="Time window value in milliseconds"
+                className="stealth-number w-14 border-0 bg-transparent p-0 text-right font-mono text-xs text-sky-300 outline-none focus:border-0 focus:bg-transparent focus:ring-0 focus:outline-none"
+              />
+              <span className="ml-0.5 select-none">ms</span>
+            </div>
             {maxDurationMs > 60 && (
               <button
                 type="button"
                 onClick={() => {
-                  setWindowMs(Number(maxDurationMs.toFixed(1)));
+                  setWindowInputDraft(null);
+                  setWindowMs(maxWindowMs);
                   setWindowStartMs(0);
                 }}
                 className="rounded border border-slate-700 bg-slate-900 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-sky-300 transition-colors hover:border-sky-500/60 hover:bg-sky-500/15"

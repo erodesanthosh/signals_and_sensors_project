@@ -87,3 +87,23 @@ input[type="range"].dsp-slider::-moz-range-thumb {
 .no-scrollbar::-webkit-scrollbar {
   display: none;
 }
+
+/* Stealth numeric input: looks like plain text until hovered or clicked */
+input[type="number"].stealth-number {
+  -moz-appearance: textfield;
+}
+input[type="number"].stealth-number::-webkit-inner-spin-button,
+input[type="number"].stealth-number::-webkit-outer-spin-button {
+  opacity: 0;
+  cursor: pointer;
+}
+input[type="number"].stealth-number:hover,
+input[type="number"].stealth-number:focus {
+  -moz-appearance: auto;
+}
+input[type="number"].stealth-number:hover::-webkit-inner-spin-button,
+input[type="number"].stealth-number:hover::-webkit-outer-spin-button,
+input[type="number"].stealth-number:focus::-webkit-inner-spin-button,
+input[type="number"].stealth-number:focus::-webkit-outer-spin-button {
+  opacity: 1;
+}
