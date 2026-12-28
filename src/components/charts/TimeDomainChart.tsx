@@ -474,15 +474,30 @@ export function TimeDomainChart({ result, params }: TimeDomainChartProps) {
               type="range"
               min={1}
               max={Number(maxDurationMs.toFixed(1))}
-              step={0.5}
+              step={maxDurationMs > 300 ? 10 : maxDurationMs > 100 ? 2 : 0.5}
               value={clampedWindowMs}
               onChange={(e) => setWindowMs(Number(e.target.value))}
               className="dsp-slider w-28 sm:w-36"
               aria-label="Oscilloscope time window in milliseconds"
             />
-            <span className="w-14 text-right font-mono text-xs text-sky-300">
-              {clampedWindowMs.toFixed(1)} ms
+            <span className="w-16 text-right font-mono text-xs text-sky-300">
+              {clampedWindowMs >= 1000
+                ? `${(clampedWindowMs / 1000).toFixed(2)} s`
+                : `${clampedWindowMs.toFixed(1)} ms`}
             </span>
+            {maxDurationMs > 60 && (
+              <button
+                type="button"
+                onClick={() => {
+                  setWindowMs(Number(maxDurationMs.toFixed(1)));
+                  setWindowStartMs(0);
+                }}
+                className="rounded border border-slate-700 bg-slate-900 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-sky-300 transition-colors hover:border-sky-500/60 hover:bg-sky-500/15"
+                title="Show full clip duration in oscilloscope"
+              >
+                Full
+              </button>
+            )}
           </div>
         </div>
       </div>

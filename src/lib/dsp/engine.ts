@@ -17,6 +17,7 @@ import type {
 
 export const DEFAULT_SAMPLE_COUNT = 4096;
 export const AUDIO_SAMPLE_COUNT = 8192;
+export const MAX_WORKBENCH_AUDIO_SEC = 5.0;
 
 export const DEFAULT_PARAMS: DSPParams = {
   waveform: "sine",
@@ -172,9 +173,17 @@ export function runDSPPipeline(
   sampleCount?: number,
   audioClip?: LoadedAudioClip | null
 ): DSPResult {
-  const n =
-    sampleCount ??
-    (params.waveform === "audio" ? AUDIO_SAMPLE_COUNT : DEFAULT_SAMPLE_COUNT);
+  let n = sampleCount;
+  if (n === undefined) {
+    if (params.waveform === "audio" && audioClip && audioClip.samples.length > 0) {
+      const dur = Math.min(MAX_WORKBENCH_AUDIO_SEC, audioClip.durationSec);
+      n = Math.max(1024, Math.round(dur * params.fs));
+    } else if (params.waveform === "audio") {
+      n = AUDIO_SAMPLE_COUNT;
+    } else {
+      n = DEFAULT_SAMPLE_COUNT;
+    }
+  }
 
   const { time, message, messageNorm } = generateMessageSignal(
     params,

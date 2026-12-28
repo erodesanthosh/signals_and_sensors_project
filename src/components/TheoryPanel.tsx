@@ -12,7 +12,7 @@ interface TheoryPanelProps {
 
 export function TheoryPanel({ params, metrics, result }: TheoryPanelProps) {
   const [playingTarget, setPlayingTarget] = useState<
-    "message" | "demodulated" | null
+    "message" | "modulated" | "demodulated" | null
   >(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
   const sourceRef = useRef<AudioBufferSourceNode | null>(null);
@@ -28,10 +28,11 @@ export function TheoryPanel({ params, metrics, result }: TheoryPanelProps) {
   };
 
   /**
-   * Plays either the original message m(t) or recovered demodulated m_hat(t)
-   * looped smoothly for ~1.5 seconds via Web Audio API.
+   * Plays the exact signal shown in the oscilloscope:
+   * - For full audio clips (or buffers >= 0.25s), plays the complete recording once from start to finish.
+   * - For short synthetic periodic waveforms (42.7ms), loops smoothly for ~1.4s.
    */
-  const playSignal = (target: "message" | "demodulated") => {
+  const playSignal = (target: "message" | "modulated" | "demodulated") => {
     if (playingTarget === target) {
       stopAudio();
       return;
@@ -53,36 +54,67 @@ export function TheoryPanel({ params, metrics, result }: TheoryPanelProps) {
     }
 
     const srcArr =
-      target === "message" ? result.message : result.demodulated;
-    const trim = Math.floor(srcArr.length * 0.06);
-    const usableLen = srcArr.length - 2 * trim;
-    const repeatCount = Math.max(1, Math.floor((1.4 * params.fs) / usableLen));
-    const totalLen = usableLen * repeatCount;
+      target === "message"
+        ? result.message
+        : target === "modulated"
+        ? params.noiseEnabled
+          ? result.noisyModulated
+          : result.modulated
+        : result.demodulated;
 
-    const buffer = ctx.createBuffer(1, totalLen, Math.min(192000, params.fs));
-    const channel = buffer.getChannelData(0);
+    const safeRate = Math.max(8000, Math.min(192000, params.fs));
+    const isLongClip =
+      params.waveform === "audio" || srcArr.length >= safeRate * 0.25;
 
-    // Peak normalize safely to 0.25 to avoid harsh volume
-    let peak = 0;
-    for (let i = trim; i < srcArr.length - trim; i++) {
-      const a = Math.abs(srcArr[i]);
-      if (a > peak) peak = a;
-    }
-    const gain = peak > 1e-6 ? 0.22 / peak : 0;
+    let buffer: AudioBuffer;
+    let channel: Float32Array;
+    const targetPeak = target === "modulated" ? 0.16 : 0.35;
 
-    for (let r = 0; r < repeatCount; r++) {
-      const offset = r * usableLen;
+    if (isLongClip) {
+      const trim = Math.min(200, Math.floor(srcArr.length * 0.01));
+      const usableLen = Math.max(1, srcArr.length - 2 * trim);
+      buffer = ctx.createBuffer(1, usableLen, safeRate);
+      channel = buffer.getChannelData(0);
+
+      let peak = 0;
+      for (let i = trim; i < trim + usableLen; i++) {
+        const a = Math.abs(srcArr[i]);
+        if (a > peak) peak = a;
+      }
+      const gain = peak > 1e-6 ? targetPeak / peak : 0;
       for (let i = 0; i < usableLen; i++) {
-        channel[offset + i] = srcArr[trim + i] * gain;
+        channel[i] = srcArr[trim + i] * gain;
+      }
+    } else {
+      const trim = Math.floor(srcArr.length * 0.06);
+      const usableLen = srcArr.length - 2 * trim;
+      const repeatCount = Math.max(1, Math.floor((1.4 * safeRate) / usableLen));
+      const totalLen = usableLen * repeatCount;
+
+      buffer = ctx.createBuffer(1, totalLen, safeRate);
+      channel = buffer.getChannelData(0);
+
+      let peak = 0;
+      for (let i = trim; i < srcArr.length - trim; i++) {
+        const a = Math.abs(srcArr[i]);
+        if (a > peak) peak = a;
+      }
+      const gain = peak > 1e-6 ? targetPeak / peak : 0;
+
+      for (let r = 0; r < repeatCount; r++) {
+        const offset = r * usableLen;
+        for (let i = 0; i < usableLen; i++) {
+          channel[offset + i] = srcArr[trim + i] * gain;
+        }
       }
     }
 
     // Apply brief fade-in / fade-out to avoid speaker click
-    const fadeSamples = Math.min(400, Math.floor(totalLen * 0.05));
+    const fadeSamples = Math.min(400, Math.floor(channel.length * 0.05));
     for (let i = 0; i < fadeSamples; i++) {
       const env = i / fadeSamples;
       channel[i] *= env;
-      channel[totalLen - 1 - i] *= env;
+      channel[channel.length - 1 - i] *= env;
     }
 
     const node = ctx.createBufferSource();
@@ -211,6 +243,23 @@ export function TheoryPanel({ params, metrics, result }: TheoryPanelProps) {
               <Volume2 className="h-3.5 w-3.5 text-sky-400" />
             )}
             Play Message
+          </button>
+
+          <button
+            type="button"
+            onClick={() => playSignal("modulated")}
+            className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-medium transition-colors ${
+              playingTarget === "modulated"
+                ? "border-violet-400 bg-violet-500/20 text-violet-200"
+                : "border-slate-700 bg-[#080d16] text-slate-300 hover:border-slate-600 hover:text-white"
+            }`}
+          >
+            {playingTarget === "modulated" ? (
+              <Square className="h-3.5 w-3.5 fill-current" />
+            ) : (
+              <Volume2 className="h-3.5 w-3.5 text-violet-400" />
+            )}
+            Play Modulated
           </button>
 
           <button

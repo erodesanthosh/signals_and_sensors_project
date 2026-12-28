@@ -110,28 +110,73 @@ export function hilbertTransform(signal: Float64Array): {
   hilbert: Float64Array;
 } {
   const n = signal.length;
-  const real = new Float64Array(signal);
-  const imag = new Float64Array(n);
 
-  fftInPlace(real, imag, false);
+  // Fast exact single-FFT path for power-of-2 buffers up to 16384 samples
+  if (isPowerOfTwo(n) && n <= 16384) {
+    const real = new Float64Array(signal);
+    const imag = new Float64Array(n);
 
-  // Apply frequency-domain analytic multiplier H[k]
-  const half = n >> 1;
-  for (let k = 1; k < half; k++) {
-    real[k] *= 2;
-    imag[k] *= 2;
+    fftInPlace(real, imag, false);
+
+    const half = n >> 1;
+    for (let k = 1; k < half; k++) {
+      real[k] *= 2;
+      imag[k] *= 2;
+    }
+    for (let k = half + 1; k < n; k++) {
+      real[k] = 0;
+      imag[k] = 0;
+    }
+
+    fftInPlace(real, imag, true);
+
+    return {
+      analyticReal: real,
+      hilbert: imag,
+    };
   }
-  // k = 0 (DC) and k = half (Nyquist) stay multiplied by 1; negative bins zeroed
-  for (let k = half + 1; k < n; k++) {
-    real[k] = 0;
-    imag[k] = 0;
-  }
 
-  fftInPlace(real, imag, true);
+  // Overlap-save block Hilbert transform for arbitrary/long audio durations (e.g. 2s-5s)
+  const blockN = 16384;
+  const overlap = 2048;
+  const hop = blockN - 2 * overlap; // 12288 valid interior samples per block
+  const hilbert = new Float64Array(n);
+  const real = new Float64Array(blockN);
+  const imag = new Float64Array(blockN);
+  const half = blockN >> 1;
+
+  for (let outStart = 0; outStart < n; outStart += hop) {
+    const inStart = outStart - overlap;
+    real.fill(0);
+    imag.fill(0);
+
+    for (let i = 0; i < blockN; i++) {
+      const idx = inStart + i;
+      if (idx >= 0 && idx < n) {
+        real[i] = signal[idx];
+      }
+    }
+
+    fftInPlace(real, imag, false);
+    for (let k = 1; k < half; k++) {
+      real[k] *= 2;
+      imag[k] *= 2;
+    }
+    for (let k = half + 1; k < blockN; k++) {
+      real[k] = 0;
+      imag[k] = 0;
+    }
+    fftInPlace(real, imag, true);
+
+    const copyCount = Math.min(hop, n - outStart);
+    for (let i = 0; i < copyCount; i++) {
+      hilbert[outStart + i] = imag[overlap + i];
+    }
+  }
 
   return {
-    analyticReal: real,
-    hilbert: imag,
+    analyticReal: new Float64Array(signal),
+    hilbert,
   };
 }
 
@@ -172,8 +217,42 @@ export function computeSingleSidedSpectrum(
   magLinear: Float64Array;
   magDb: Float64Array;
 } {
-  const n = signal.length;
-  const { windowed, coherentGain } = applyHannWindow(signal);
+  const totalLen = signal.length;
+  let fftSlice = signal;
+
+  // For long or non-power-of-2 audio buffers, select the highest-energy 16384-sample
+  // (or largest power-of-2 <= totalLen) window so FFT runs in < 2 ms at 5.9 Hz resolution.
+  if (!isPowerOfTwo(totalLen) || totalLen > 16384) {
+    let fftN = 16384;
+    while (fftN > totalLen && fftN > 256) {
+      fftN >>= 1;
+    }
+    let bestStart = 0;
+    if (totalLen > fftN) {
+      let bestEnergy = -1;
+      const step = Math.max(1024, Math.floor((totalLen - fftN) / 24));
+      for (let s = 0; s <= totalLen - fftN; s += step) {
+        let e = 0;
+        for (let i = 0; i < fftN; i += 8) {
+          const v = signal[s + i];
+          e += v * v;
+        }
+        if (e > bestEnergy) {
+          bestEnergy = e;
+          bestStart = s;
+        }
+      }
+    }
+    fftSlice = signal.subarray(bestStart, Math.min(totalLen, bestStart + fftN));
+    if (fftSlice.length < fftN) {
+      const padded = new Float64Array(fftN);
+      padded.set(fftSlice);
+      fftSlice = padded;
+    }
+  }
+
+  const n = fftSlice.length;
+  const { windowed, coherentGain } = applyHannWindow(fftSlice);
   const real = windowed;
   const imag = new Float64Array(n);
 

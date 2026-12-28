@@ -63,6 +63,8 @@ export function ControlPanel({
 }: ControlPanelProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [audioStatus, setAudioStatus] = useState<string | null>(null);
+  const [pendingLongClip, setPendingLongClip] =
+    useState<LoadedAudioClip | null>(null);
   const [isRecording, setIsRecording] = useState(false);
 
   const isFm = params.modulationType === "fm";
@@ -76,6 +78,7 @@ export function ControlPanel({
     const file = e.target.files?.[0];
     if (!file) return;
     setAudioStatus("Decoding audio...");
+    setPendingLongClip(null);
 
     try {
       const AudioCtx =
@@ -88,6 +91,12 @@ export function ControlPanel({
       const clip = audioBufferToMonoClip(decoded, file.name);
       await ctx.close();
 
+      if (clip.durationSec > 5.0) {
+        setPendingLongClip(clip);
+        setAudioStatus(null);
+        return;
+      }
+
       onAudioClipChange(clip);
       onChange({ waveform: "audio", audioOffsetSec: 0 });
       setAudioStatus(null);
@@ -96,6 +105,32 @@ export function ControlPanel({
     } finally {
       e.target.value = "";
     }
+  };
+
+  const acceptFirstFiveSeconds = () => {
+    if (!pendingLongClip) return;
+    const maxSamples = Math.min(
+      pendingLongClip.samples.length,
+      Math.round(5.0 * pendingLongClip.originalSampleRate)
+    );
+    const trimmed = pendingLongClip.samples.slice(0, maxSamples);
+    let peak = 0;
+    for (let i = 0; i < trimmed.length; i++) {
+      const a = Math.abs(trimmed[i]);
+      if (a > peak) peak = a;
+    }
+    if (peak > 1e-6) {
+      for (let i = 0; i < trimmed.length; i++) trimmed[i] /= peak;
+    }
+    onAudioClipChange({
+      name: `${pendingLongClip.name} (first 5s)`,
+      originalSampleRate: pendingLongClip.originalSampleRate,
+      samples: trimmed,
+      durationSec: trimmed.length / pendingLongClip.originalSampleRate,
+    });
+    onChange({ waveform: "audio", audioOffsetSec: 0 });
+    setPendingLongClip(null);
+    setAudioStatus(null);
   };
 
   const handleMicRecord = async () => {
@@ -142,10 +177,13 @@ export function ControlPanel({
         }
       };
 
+      recorder.onstart = () => {
+        setTimeout(() => {
+          if (recorder.state !== "inactive") recorder.stop();
+        }, 2150);
+      };
+
       recorder.start();
-      setTimeout(() => {
-        if (recorder.state !== "inactive") recorder.stop();
-      }, 2000);
     } catch {
       setIsRecording(false);
       setAudioStatus("Microphone permission denied or unavailable.");
@@ -475,6 +513,33 @@ export function ControlPanel({
               Load Built-in Harmonic Speech Clip
             </button>
 
+            {pendingLongClip && (
+              <div className="space-y-2 rounded-lg border border-amber-500/40 bg-amber-950/30 p-2.5 text-[11px] text-amber-200">
+                <div>
+                  <strong>{pendingLongClip.name}</strong> is{" "}
+                  <strong>{pendingLongClip.durationSec.toFixed(1)}s</strong>{" "}
+                  (exceeds the <strong>5.0s</strong> DSP Workbench limit). Do
+                  you want to use the first 5 seconds?
+                </div>
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    onClick={acceptFirstFiveSeconds}
+                    className="rounded-md bg-amber-500 px-2 py-1 font-semibold text-slate-950 transition-colors hover:bg-amber-400"
+                  >
+                    Use First 5s
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPendingLongClip(null)}
+                    className="rounded-md border border-slate-700 bg-slate-900 px-2 py-1 text-slate-300 transition-colors hover:text-white"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            )}
+
             {audioClip && (
               <div className="space-y-2 border-t border-slate-800 pt-2">
                 <div className="flex items-start gap-1.5 text-[11px] text-slate-300">
@@ -486,17 +551,22 @@ export function ControlPanel({
                     <div className="font-mono text-[10px] text-slate-400">
                       {audioClip.durationSec.toFixed(2)}s ·{" "}
                       {(audioClip.originalSampleRate / 1000).toFixed(1)} kHz
+                      {audioClip.durationSec <= 5.05 && (
+                        <span className="ml-1.5 text-emerald-400">
+                          · Full clip active
+                        </span>
+                      )}
                     </div>
                   </div>
                 </div>
 
-                {audioClip.durationSec > 0.1 && (
+                {audioClip.durationSec > 5.05 && (
                   <SliderNumericField
-                    label="Clip Start Offset"
+                    label="Clip Start Offset (5s window)"
                     value={params.audioOffsetSec}
                     min={0}
-                    max={Math.max(0.05, Number((audioClip.durationSec - 0.08).toFixed(2)))}
-                    step={0.02}
+                    max={Math.max(0.05, Number((audioClip.durationSec - 5.0).toFixed(2)))}
+                    step={0.1}
                     unit="s"
                     decimals={2}
                     onChange={(val) => onChange({ audioOffsetSec: val })}

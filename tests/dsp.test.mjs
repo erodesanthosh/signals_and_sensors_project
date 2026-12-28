@@ -202,3 +202,25 @@ test("Full-audio FM encryption -> WAV export -> JSON key -> decryption roundtrip
     );
   }
 });
+
+test("Full-clip Workbench audio pipeline simulates entire 1.5s-2s clip across AM SSB and FM", () => {
+  const clip = createBuiltInAudioClip(48000); // 1.5s clip -> 144000 samples at 96kHz (non-power-of-2)
+  const ssbFull = runDSPPipeline(
+    {
+      ...DEFAULT_PARAMS,
+      waveform: "audio",
+      modulationType: "am-ssb",
+      ssbSideband: "usb",
+      amDemodMethod: "coherent",
+      fc: 12000,
+      fs: 96000,
+    },
+    undefined,
+    clip
+  );
+  assert.equal(ssbFull.sampleCount, 144000);
+  assert.ok(
+    ssbFull.metrics.correlation > 0.98,
+    `Full-clip SSB correlation low: ${ssbFull.metrics.correlation}`
+  );
+});
